@@ -100,6 +100,11 @@ export function analyzeImpact(base: ImpactSnapshot, current: ImpactSnapshot, bas
       if (!coverageUnknown && node.kind === 'clause' && (object(node.value).status === 'active' || object(node.value).status === undefined) && !covered.has(node.id ?? String(object(node.value).id ?? ''))) advise(`活动条款未被用例覆盖：${node.key}`);
     }
     if (changes.some((change) => change.key === 'config:project' && change.fields.some((field) => field === '/' || field === '/requirementsDocs' || field.startsWith('/requirementsDocs/')))) advise('需求文档范围发生变化，请复核条款范围。');
+    // 清单来自笔记（该侧 config 的 requirementsDocs 为空）时，笔记变化同样意味着需求文档范围可能变化。
+    if (changes.some((change) => change.key === 'notes:project') && [base, current].some((snap) => {
+      const value = snap.nodes.find((node) => node.kind === 'config')?.value as { requirementsDocs?: string[] } | undefined;
+      return !value?.requirementsDocs?.length;
+    })) advise('需求文档范围发生变化，请复核条款范围。');
     for (const change of changes) {
       budget.spend();
       if (!change.key.startsWith('document:')) continue;

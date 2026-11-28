@@ -160,3 +160,27 @@ it('配置显式文件大小写与磁盘不一致时同样校正', async () => {
   expect(report.complete).toBe(true);
   expect(documentChanges(report)).toEqual({});
 });
+
+it('清单来自笔记时，笔记变化也提醒需求文档范围', async () => {
+  const { root, git } = await repo();
+  await seedArtifacts(root);
+  await put(root, '.crosscheck/config.yaml', 'requirementsDocs: []');
+  await put(root, '.crosscheck/notes.md', '# 笔记\n\n## 需求文档\n\n- `docs/` 需求\n');
+  await put(root, 'docs/a.md', '甲');
+  git('add', '.'); git('commit', '-m', '初始');
+  await put(root, '.crosscheck/notes.md', '# 笔记更新\n\n## 需求文档\n\n- `docs/` 需求\n');
+  const { report } = await analyze(root);
+  expect(report.advisories).toContain('需求文档范围发生变化，请复核条款范围。');
+});
+
+it('config 提供清单时，笔记变化不提醒需求文档范围', async () => {
+  const { root, git } = await repo();
+  await seedArtifacts(root);
+  await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [docs/a.md]');
+  await put(root, '.crosscheck/notes.md', '# 笔记');
+  await put(root, 'docs/a.md', '甲');
+  git('add', '.'); git('commit', '-m', '初始');
+  await put(root, '.crosscheck/notes.md', '# 笔记更新');
+  const { report } = await analyze(root);
+  expect(report.advisories).not.toContain('需求文档范围发生变化，请复核条款范围。');
+});
