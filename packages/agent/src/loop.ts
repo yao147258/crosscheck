@@ -2,6 +2,8 @@ import type { BudgetLimits, BudgetTracker } from '@crosscheck/core';
 import { atGenerateBoundary, callWithFallback, createUsageObservationScope, outputTokenLimitForEstimate, reportProgress, summarizeInput, usageOf, type ModelCandidate, type ResilienceOptions, type TokenUsage, type UsageObservationScope, type UsageObserver } from '@crosscheck/models';
 import { generateText, jsonSchema, tool, type ModelMessage, type ToolSet } from 'ai';
 import { z } from 'zod';
+
+export type { ModelMessage };
 import { applyCacheBreakpoints } from './cache';
 import { grantTools, type Stage } from './grants';
 import { defineTool, type AgentTool } from './tool';
@@ -38,6 +40,20 @@ export interface DelegateTemplate {
   cap?: Partial<BudgetLimits>;
 }
 const DelegateInput = z.object({ task: z.string().min(1), context: z.unknown().optional() });
+
+export interface AgentCheckpointEvent {
+  reason: 'model-error' | 'interrupted' | 'budget';
+  detail: string;
+  steps: number;
+  budgetSnapshot: { steps: number; tokens: number; elapsedMs: number };
+  messages: ModelMessage[];
+}
+
+/** blocked(model-error|interrupted|budget) 保存、done 清除；实现必须自行消化异常，不得向循环传播。 */
+export interface RunAgentCheckpoint {
+  save: (event: AgentCheckpointEvent) => Promise<void>;
+  clear: () => Promise<void>;
+}
 
 export interface RunAgentOptions<O> {
   stage: Stage;
@@ -84,6 +100,8 @@ export interface RunAgentOptions<O> {
   /** 核验子代理回传的证据 ID 真实存在 */
   verifyEvidenceIds?: (ids: readonly string[]) => Promise<readonly string[]>;
   onSubAgentFinished?: (event: SubAgentFinishedEvent) => void | Promise<void>;
+  /** 顶层循环检查点；子代理不继承。宿主实现自行消化异常。 */
+  checkpoint?: RunAgentCheckpoint;
 }
 
 export type AttemptUsage = { inputTokens?: number; outputTokens?: number; cacheReadTokens?: number; cacheWriteTokens?: number };
@@ -132,6 +150,11 @@ export async function runAgent<O>(opts: RunAgentOptions<O>): Promise<AgentResult
   const scope = opts.usageObservationScope ?? createUsageObservationScope();
   try { return await runAgentLoop(opts, scope); }
   finally { if (!opts.usageObservationScope) await scope.flush(); }
+}
+
+/** 回放续跑时追加在存档轨迹末尾的用户消息。 */
+export function checkpointResumeMessage(steps: number, detail: string): ModelMessage {
+  return { role: 'user', content: `上次运行在第 ${steps} 轮因 ${detail} 中断，从中断处继续；已有的工具结果仍适用，不必重复读取。` };
 }
 
 async function runAgentLoop<O>(opts: RunAgentOptions<O>, scope: UsageObservationScope): Promise<AgentResult<O>> {
@@ -198,7 +221,12 @@ async function runAgentLoop<O>(opts: RunAgentOptions<O>, scope: UsageObservation
   // 摘要权限按管理器自身阶段判定；阶段不一致会让判定阶段借用 plan/extract 的摘要权限，须在模型调用前拒绝。
   if (manager.stage !== stage) throw new Error(`注入的 contextManager 阶段（${manager.stage}）与 runAgent 的 stage（${stage}）不一致`);
   const info = (): RunInfo => ({ steps, attempts, modelAttempts, retried, messages });
-  const blocked = (reason: BlockReason, detail: string): AgentResult<O> => ({ status: 'blocked', reason, detail, ...info() });
+  const blocked = async (reason: BlockReason, detail: string): Promise<AgentResult<O>> => {
+    if (opts.checkpoint && (reason === 'model-error' || reason === 'interrupted' || reason === 'budget')) {
+      await opts.checkpoint.save({ reason, detail, steps, budgetSnapshot: budget.snapshot(), messages });
+    }
+    return { status: 'blocked', reason, detail, ...info() };
+  };
   // 面向用户的执行提示，按阶段加前缀，便于区分并行的多个代理。
   const progress = (text: string) => reportProgress(`[${STAGE_LABELS[stage]}] ${text}`);
   const boundedSignal = () => AbortSignal.any([abortSignal, AbortSignal.timeout(budget.remainingMs())]);
@@ -415,7 +443,10 @@ async function runAgentLoop<O>(opts: RunAgentOptions<O>, scope: UsageObservation
     terminal ??= stop(genSignal);
     if (terminal) return blocked(terminal.reason, terminal.detail);
     if (reported !== undefined) return blocked('reported', reported);
-    if (finished) return { status: 'done', output: finished.value, ...info() };
+    if (finished) {
+      if (opts.checkpoint) await opts.checkpoint.clear();
+      return { status: 'done', output: finished.value, ...info() };
+    }
     if (!calls.length) {
       invalidRound = true;
       messages.push({ role: 'user', content: `你必须调用工具：完成时调用 ${FINISH_TOOL} 提交结果，无法继续时调用 ${REPORT_BLOCKED_TOOL}。` });
