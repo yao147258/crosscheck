@@ -18,6 +18,8 @@ export interface GenerateCasesOptions {
   resilience?: RunAgentOptions<TestCase[]>['resilience'];
   usageObserver?: RunAgentOptions<TestCase[]>['usageObserver'];
   usageObservationScope?: RunAgentOptions<TestCase[]>['usageObservationScope'];
+  resumeMessages?: RunAgentOptions<TestCase[]>['messages'];
+  checkpoint?: RunAgentOptions<TestCase[]>['checkpoint'];
 }
 
 export const PLAN_SYSTEM = [
@@ -79,7 +81,7 @@ export async function generateCases(options: GenerateCasesOptions): Promise<Agen
     usageObserver: options.usageObserver, usageObservationScope: options.usageObservationScope,
     tools: [...createProfileTools(profile), ...createRequirementsTools(clauses, approvals)],
     system: PLAN_SYSTEM,
-    messages: [{
+    messages: options.resumeMessages ?? [{
       role: 'user',
       content: JSON.stringify({
         module,
@@ -92,5 +94,6 @@ export async function generateCases(options: GenerateCasesOptions): Promise<Agen
     }],
     output: casesForPlan(module, clauses, profile, knownCases),
     outputSchema: z.array(TestCaseSchema),
+    checkpoint: options.checkpoint,
   });
 }
