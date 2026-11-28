@@ -10,6 +10,9 @@ const DIR_ENTRY_LIMIT = 5000;
 /** 返回 `dir` 之下所有候选文件的项目相对路径（`/` 分隔），来源可以是磁盘或 Git。 */
 export type DocDirLister = (dir: string, signal?: AbortSignal) => Promise<string[]>;
 
+/** 需求文档去重合计超过 100 个文件上限时抛出；调用方可据此给出更精确的诊断。 */
+export class DocFileLimitError extends Error {}
+
 /** 统一为 `/` 分隔并去掉 `.` 与空段；原始写法以分隔符结尾视为目录。 */
 export function parseDocEntry(entry: string): { path: string; directory: boolean } {
   const slashed = entry.replaceAll('\\', '/');
@@ -97,6 +100,6 @@ export async function expandRequirementDocs(entries: string[], listDir: DocDirLi
     for (const file of found) result.add(file);
   }
   const files = [...result].sort();
-  if (files.length > REQUIREMENT_DOC_LIMITS.maxFiles) throw new Error(`需求文档超过 ${REQUIREMENT_DOC_LIMITS.maxFiles} 个文件上限，请缩小目录范围`);
+  if (files.length > REQUIREMENT_DOC_LIMITS.maxFiles) throw new DocFileLimitError(`需求文档超过 ${REQUIREMENT_DOC_LIMITS.maxFiles} 个文件上限，请缩小目录范围`);
   return files;
 }

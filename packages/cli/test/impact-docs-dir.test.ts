@@ -149,6 +149,32 @@ it('单目录恰好 100 个文件时不诊断', async () => {
   expect(report.complete).toBe(true);
 });
 
+it('单目录超过 100 个文件时报 doc-file-limit 而不是受限输入', async () => {
+  const { root, git } = await repo();
+  await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [docs/]');
+  await Promise.all(Array.from({ length: 101 }, (_, i) => put(root, `docs/a-${i}.md`, '一')));
+  await seedArtifacts(root);
+  git('add', '.'); git('commit', '-m', '初始');
+  const { code, report } = await analyze(root);
+  expect(code).toBe(2);
+  expect(report.diagnostics.filter((d) => d.code === 'doc-file-limit').map((d) => d.side).sort()).toEqual(['base', 'current']);
+  expect(report.diagnostics.some((d) => d.code === 'restricted-input')).toBe(false);
+});
+
+it('工作区删除整个文档目录时识别为 deleted，不误报展开不完整', async () => {
+  const { root, git } = await repo();
+  await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [docs/]');
+  await put(root, 'docs/a.md', '甲'); await put(root, 'docs/b.md', '乙');
+  await seedArtifacts(root);
+  git('add', '.'); git('commit', '-m', '初始');
+  await rm(path.join(root, 'docs'), { recursive: true });
+  const { code, report } = await analyze(root);
+  expect(code).toBe(0);
+  expect(report.complete).toBe(true);
+  expect(documentChanges(report)).toEqual({ 'document:docs/a.md': 'deleted', 'document:docs/b.md': 'deleted' });
+  expect(report.diagnostics.some((d) => d.code === 'doc-dir-incomplete')).toBe(false);
+});
+
 it('配置显式文件大小写与磁盘不一致时同样校正', async () => {
   const { root, git } = await repo();
   await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [Docs/a.md]');

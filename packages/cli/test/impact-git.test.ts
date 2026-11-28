@@ -424,6 +424,8 @@ it('六千缺失文档在每侧 100 个上限处截断候选，报告有界且�
   const result = await loadImpactSnapshots(root, 'HEAD');
   // 需求文档有每侧 100 个去重上限：当前侧六千条目在第 101 个处给出 doc-file-limit 并停止展开，
   // 候选并集因此到不了 2000；基线侧仍按已提交配置只登记 z-existing.md，无诊断。
+  // 旧版曾断言 diagnostics.length < 2010 作为上界兜底；自第 101 个条目改为经 doc-file-limit 终止展开后，
+  // 诊断数量天然有界，该上界已失去意义，不再恢复。
   expect(result.current.diagnostics.some((d) => d.code === 'doc-file-limit')).toBe(true);
   expect(result.base.diagnostics.some((d) => d.code === 'doc-file-limit')).toBe(false);
   for (const snapshot of [result.base, result.current]) {
