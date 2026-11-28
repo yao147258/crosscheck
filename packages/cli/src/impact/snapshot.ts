@@ -187,10 +187,13 @@ export async function loadImpactSnapshots(project: string, since: string, signal
   for (const side of ['base', 'current'] as const) {
     const snap = side === 'base' ? base : current;
     // 当前侧读磁盘，基线侧读 Git 对象；两侧共用同一套展开规则。目录允许为空：某一侧可能还没有该目录。
-    const lister: DocDirLister = side === 'current' ? createDiskDocLister(createProjectReader(git.root)) : (dir) => git.listTreeFiles(dir);
+    // 列目录的截断、符号链接跳过等不完整信号要落到当前侧诊断，避免把截断当无影响。
+    let expandingDir = '';
+    const lister: DocDirLister = side === 'current' ? createDiskDocLister(createProjectReader(git.root), (message) => diag(snap, 'doc-dir-incomplete', expandingDir, message)) : (dir) => git.listTreeFiles(dir);
     docs: for (const entry of docEntries(snap)) {
       let files: string[];
       if (parseDocEntry(entry).directory) {
+        expandingDir = parseDocEntry(entry).path;
         try { files = await expandRequirementDocs([entry], lister, signal, { allowEmpty: true }); }
         catch (e) { abort(); if (e instanceof ImpactHostError) throw e; if (e instanceof ProjectHostError) throw new ImpactHostError('需求文档目录读取失败'); diag(snap, 'restricted-input', '', '需求文档目录无法展开或超过上限'); continue; }
       } else files = [entry];
