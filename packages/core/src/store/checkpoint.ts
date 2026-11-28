@@ -29,14 +29,15 @@ export class CheckpointStore {
     await this.artifacts.writeJson(this.rel(record.checkpointId), CheckpointFileSchema.parse(record), { mode: 0o600 });
   }
 
-  /** 缺失或损坏一律视为无检查点（从头开始），不抛错。 */
-  async load(id: string): Promise<CheckpointFile | undefined> {
+  /** 缺失或损坏一律视为无检查点（从头开始），不抛错；损坏时回调 onCorrupt 供宿主记录诊断。 */
+  async load(id: string, onCorrupt?: (id: string) => void): Promise<CheckpointFile | undefined> {
     const bytes = await this.artifacts.readBytes(this.rel(id));
     if (!bytes) return undefined;
     let data: unknown;
-    try { data = JSON.parse(bytes.toString('utf8')); } catch { return undefined; }
+    try { data = JSON.parse(bytes.toString('utf8')); } catch { onCorrupt?.(id); return undefined; }
     const parsed = CheckpointFileSchema.safeParse(data);
-    return parsed.success ? parsed.data : undefined;
+    if (!parsed.success) { onCorrupt?.(id); return undefined; }
+    return parsed.data;
   }
 
   async clear(id: string): Promise<void> { await this.artifacts.remove(this.rel(id)); }

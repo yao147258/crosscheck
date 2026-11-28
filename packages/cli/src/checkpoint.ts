@@ -17,14 +17,14 @@ export interface StageResume {
   budgetSnapshot: { steps: number; tokens: number; elapsedMs: number };
 }
 
-/** 载入检查点：无检查点返回 undefined；指纹不匹配清除并从头开始。 */
+/** 载入检查点：无检查点返回 undefined；指纹不匹配清除并从头开始，清理失败也从头开始。 */
 export async function loadStageCheckpoint(ctx: StageCheckpointContext): Promise<StageResume | undefined> {
-  const saved = await ctx.store.load(ctx.id);
+  const saved = await ctx.store.load(ctx.id, (id) => ctx.log(`检查点 ${id} 损坏，忽略`));
   if (!saved) return undefined;
   const fingerprint = await ctx.fingerprint();
   const changed = [...new Set([...Object.keys(saved.fingerprint), ...Object.keys(fingerprint)])].filter((key) => saved.fingerprint[key] !== fingerprint[key]);
   if (changed.length) {
-    await ctx.store.clear(ctx.id);
+    try { await ctx.store.clear(ctx.id); } catch { ctx.log('检查点清理失败，从头开始'); }
     ctx.log(`检查点失效（${changed.join('、')} 已变化），从头开始`);
     return undefined;
   }

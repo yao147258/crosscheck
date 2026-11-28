@@ -42,6 +42,23 @@ describe('loadStageCheckpoint / stageCheckpointHooks', () => {
     expect(await store.load('notes-extract')).toBeUndefined();
   });
 
+  it('指纹不匹配且清理失败时记日志并从头开始', async () => {
+    const { store, ctx, log } = await context({ fingerprint: async () => ({ files: 'sha256:same', config: 'sha256:changed' }) });
+    await store.save({ version: 1, time: '2026-11-28T00:00:00.000Z', checkpointId: 'notes-extract', stage: 'extract', fingerprint: { files: 'sha256:same', config: 'sha256:same' }, failure: { reason: 'model-error', detail: '断网' }, state: savedState });
+    const failing = { load: (id: string, onCorrupt?: (id: string) => void) => store.load(id, onCorrupt), save: store.save.bind(store), clear: async () => { throw new Error('清理失败'); } } as unknown as CheckpointStore;
+    expect(await loadStageCheckpoint({ ...ctx, store: failing })).toBeUndefined();
+    expect(log.join('\n')).toMatch(/检查点清理失败，从头开始/);
+  });
+
+  it('损坏的检查点记日志并忽略', async () => {
+    const { root, store, ctx, log } = await context();
+    await store.save({ version: 1, time: '2026-11-28T00:00:00.000Z', checkpointId: 'notes-extract', stage: 'extract', fingerprint: { files: 'sha256:same', config: 'sha256:same' }, failure: { reason: 'model-error', detail: '断网' }, state: savedState });
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(path.join(root, '.crosscheck', 'checkpoints', 'notes-extract.json'), '{ 损坏');
+    expect(await loadStageCheckpoint(ctx)).toBeUndefined();
+    expect(log.join('\n')).toMatch(/检查点 notes-extract 损坏，忽略/);
+  });
+
   it('hooks 保存完整记录、done 清除；保存失败只记日志', async () => {
     const { store, ctx } = await context();
     const hooks = stageCheckpointHooks(ctx);

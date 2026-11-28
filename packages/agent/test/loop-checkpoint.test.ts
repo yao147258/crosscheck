@@ -37,7 +37,7 @@ describe('runAgent 检查点钩子', () => {
     expect(cleared).toHaveLength(0);
   });
 
-  it('done 时清除检查点；interrupted 同样保存', async () => {
+  it('done 时清除检查点，不再保存', async () => {
     const saved: AgentCheckpointEvent[] = [];
     let cleared = 0;
     const finish = { toolCalls: [{ name: 'finish', input: { answer: 'ok' } }] };
@@ -47,6 +47,35 @@ describe('runAgent 检查点钩子', () => {
     await runAgent(options);
     expect(saved).toHaveLength(0);
     expect(cleared).toBe(1);
+  });
+
+  it('interrupted 时保存检查点', async () => {
+    const saved: AgentCheckpointEvent[] = [];
+    const ac = new AbortController();
+    const loop = { toolCalls: [{ name: 'echo', input: { x: 1 } }] };
+    const { options } = opts([loop, loop], {
+      signal: ac.signal, onContextPrepared: () => ac.abort(),
+      checkpoint: { save: async (event) => { saved.push(event); }, clear: async () => {} },
+    });
+    expect(await runAgent(options)).toMatchObject({ status: 'blocked', reason: 'interrupted' });
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ reason: 'interrupted', detail: '执行被中断' });
+    expect(saved[0]!.messages.some((m) => m.role === 'user')).toBe(true);
+  });
+
+  it('budget 耗尽时保存检查点', async () => {
+    const saved: AgentCheckpointEvent[] = [];
+    let cleared = 0;
+    const loop = { toolCalls: [{ name: 'echo', input: { x: 1 } }] };
+    const { options } = opts([loop, loop], {
+      budget: new BudgetTracker({ steps: 2, tokens: 1_000_000, minutes: 10 }),
+      checkpoint: { save: async (event) => { saved.push(event); }, clear: async () => { cleared++; } },
+    });
+    expect(await runAgent(options)).toMatchObject({ status: 'blocked', reason: 'budget', steps: 2 });
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ reason: 'budget', steps: 2 });
+    expect(saved[0]!.budgetSnapshot).toMatchObject({ steps: 2 });
+    expect(cleared).toBe(0);
   });
 
   it('reported 与 invalid-output 不保存', async () => {
