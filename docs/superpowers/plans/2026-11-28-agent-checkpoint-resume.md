@@ -76,6 +76,8 @@ Expected: FAIL — `BudgetTracker.resume is not a function`
   }
 ```
 
+> 注（Task 1 执行时确认的计划修正）：Step 1 的第二个测试要求 `overrun()` 在预扣恰好达上限时返回耗尽原因，因此本任务还需把 `overrun()` 的 token/时长检查从 `>` 改为 `>=`（与 `exhausted()` 的等值判定一致）。已随 Task 1 提交（e55a8b6）。
+
 - [ ] **Step 4: 运行确认通过**
 
 Run: `pnpm vitest run packages/core/test/budget.test.ts`
