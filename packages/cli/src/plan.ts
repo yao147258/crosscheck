@@ -1,11 +1,12 @@
 import {
-  Approvals, ArtifactError, ArtifactStore, BudgetTracker,
-  assertStoredProfileApproved, coverage, loadCoveredClauses, mergeDrafts, partitionCases, selectPlannableClauses,
+  Approvals, ArtifactError, ArtifactStore, BudgetTracker, CheckpointStore,
+  assertStoredProfileApproved, contentHash, coverage, loadCoveredClauses, mergeDrafts, partitionCases, selectPlannableClauses,
   type Profile,
 } from '@crosscheck/core';
-import { generateCases } from '@crosscheck/planner';
+import { generateCases, PLAN_SYSTEM } from '@crosscheck/planner';
 import { createUsageObservationScope } from '@crosscheck/models';
 import type { CliArgs } from './args';
+import { loadStageCheckpoint, stageCheckpointHooks } from './checkpoint';
 import { createCommandUsageObserver, loadModelContext, resolveModels, withInterrupt, type CommandDependencies } from './context';
 
 export async function planCommand(args: CliArgs, log: (s: string) => void, deps: CommandDependencies = {}, signal?: AbortSignal): Promise<number> {
@@ -38,9 +39,16 @@ export async function planCommand(args: CliArgs, log: (s: string) => void, deps:
     sig.throwIfAborted();
     const models = resolveModels(config, 'planner', context.deps, (line) => log(redactor.text(line)));
     sig.throwIfAborted();
+    const store = new CheckpointStore(artifacts);
+    const stage = { store, id: `plan:${module}`, stage: 'plan', log, fingerprint: async () => ({
+      config: contentHash(config), clauses: contentHash(ready), knownCases: contentHash(approved), profile: contentHash(profile),
+      models: contentHash(models.map((c) => c.ref)), system: contentHash(PLAN_SYSTEM),
+    }) };
+    const resume = await loadStageCheckpoint(stage);
     const result = await generateCases({
       module, clauses: ready, approvals, profile, knownCases: approved, models,
-      budget: new BudgetTracker(config.budget.perCase),
+      budget: resume ? BudgetTracker.resume(config.budget.perCase, resume.budgetSnapshot) : new BudgetTracker(config.budget.perCase),
+      resumeMessages: resume?.messages, checkpoint: stageCheckpointHooks(stage),
       signal: sig, resilience: deps.resilience,
       usageObserver: createCommandUsageObserver(args.project, 'plan', 'planner', config.pricing, deps, log), usageObservationScope,
     }).catch((error: unknown) => { throw new Error(redactor.text(error instanceof Error ? error.message : '模型调用失败')); });

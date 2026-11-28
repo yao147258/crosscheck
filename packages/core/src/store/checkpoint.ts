@@ -21,13 +21,16 @@ export type CheckpointFile = z.infer<typeof CheckpointFileSchema>;
 export class CheckpointStore {
   constructor(private readonly artifacts: ArtifactStore) {}
 
+  /** Windows 文件名不允许 ':'，id 中的 ':' 统一写成 '_'；记录体内保留原始 id。 */
+  private rel(id: string): string { return `checkpoints/${id.replaceAll(':', '_')}.json`; }
+
   async save(record: CheckpointFile): Promise<void> {
-    await this.artifacts.writeJson(`checkpoints/${record.checkpointId}.json`, CheckpointFileSchema.parse(record));
+    await this.artifacts.writeJson(this.rel(record.checkpointId), CheckpointFileSchema.parse(record));
   }
 
   /** 缺失或损坏一律视为无检查点（从头开始），不抛错。 */
   async load(id: string): Promise<CheckpointFile | undefined> {
-    const bytes = await this.artifacts.readBytes(`checkpoints/${id}.json`);
+    const bytes = await this.artifacts.readBytes(this.rel(id));
     if (!bytes) return undefined;
     let data: unknown;
     try { data = JSON.parse(bytes.toString('utf8')); } catch { return undefined; }
@@ -35,5 +38,5 @@ export class CheckpointStore {
     return parsed.success ? parsed.data : undefined;
   }
 
-  async clear(id: string): Promise<void> { await this.artifacts.remove(`checkpoints/${id}.json`); }
+  async clear(id: string): Promise<void> { await this.artifacts.remove(this.rel(id)); }
 }

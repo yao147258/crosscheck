@@ -42,4 +42,17 @@ describe('CheckpointStore', () => {
     expect(CheckpointFileSchema.safeParse({ ...record(), state: { ...record().state, messages: [{ role: 'nope', content: 'x' }] } }).success).toBe(false);
     expect(CheckpointFileSchema.safeParse(record()).success).toBe(true);
   });
+
+  it("id 中的 ':' 在文件名写成 '_'，记录体保留原始 id", async () => {
+    const checkpoints = await store();
+    const withColon = { ...record(), checkpointId: 'reqs:M' };
+    await checkpoints.save(withColon);
+    // Windows 文件名不允许 ':'，落盘为 reqs_M.json，记录体仍是 reqs:M
+    const saved = JSON.parse((await checkpoints['artifacts'].readBytes('checkpoints/reqs_M.json'))!.toString('utf8'));
+    expect(saved.checkpointId).toBe('reqs:M');
+    expect(await checkpoints.load('reqs:M')).toEqual(withColon);
+    await checkpoints.clear('reqs:M');
+    expect(await checkpoints['artifacts'].readBytes('checkpoints/reqs_M.json')).toBeUndefined();
+    expect(await checkpoints.load('reqs:M')).toBeUndefined();
+  });
 });
