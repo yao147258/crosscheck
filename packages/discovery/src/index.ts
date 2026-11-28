@@ -20,3 +20,4 @@ export { EXPLORE_SYSTEM, exploreProject } from './explore-project';
 export type { ExploreProjectOptions, ExploreProjectResult } from './explore-project';
 export { verifyEntrySources } from './verify-entry-sources';
 export type { DroppedEntry, EntrySource } from './verify-entry-sources';
+export * from './fingerprint';
