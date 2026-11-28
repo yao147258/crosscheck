@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, open, opendir } from 'node:fs/promises';
+import { lstat, open, opendir, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
 import { ModuleCasesSchema, ModuleClausesSchema, NotesTextSchema, decodeNotesUtf8, parseNotesRequirementDocs, PROFILE_FILES, PROFILE_SCHEMAS, ProfileSchema, ProjectConfigSchema, type ImpactSnapshot } from '@crosscheck/core';
@@ -184,13 +184,35 @@ export async function loadImpactSnapshots(project: string, since: string, signal
     const text = snap.nodes.find((n) => n.kind === 'notes')?.value;
     return typeof text === 'string' ? parseNotesRequirementDocs(text) : [];
   };
+  // 大小写校正：磁盘不区分大小写而 Git 字面 pathspec 区分，配置写错大小写会把全部文档误报成 added。
+  // 从仓库根逐段按磁盘实际条目名校正，两侧共用；找不到或列目录失败时保留原路径，交给下游诊断。
+  const caseNames = new Map<string, string[] | null>();
+  const correctCase = async (entryPath: string): Promise<string> => {
+    let prefix = '', corrected = '';
+    for (const part of entryPath.split('/')) {
+      let names = caseNames.get(prefix);
+      if (names === undefined) {
+        try { names = (await readdir(prefix ? path.join(git.root, ...prefix.split('/')) : git.root)).sort(); }
+        catch { names = null; }
+        caseNames.set(prefix, names);
+      }
+      if (!names) return entryPath;
+      const match = names.find((name) => name.toLowerCase() === part.toLowerCase());
+      if (!match) return entryPath;
+      corrected = corrected ? `${corrected}/${match}` : match;
+      prefix = corrected;
+    }
+    return corrected;
+  };
   for (const side of ['base', 'current'] as const) {
     const snap = side === 'base' ? base : current;
     // 当前侧读磁盘，基线侧读 Git 对象；两侧共用同一套展开规则。目录允许为空：某一侧可能还没有该目录。
     // 列目录的截断、符号链接跳过等不完整信号要落到当前侧诊断，避免把截断当无影响。
     let expandingDir = '';
     const lister: DocDirLister = side === 'current' ? createDiskDocLister(createProjectReader(git.root), (message) => diag(snap, 'doc-dir-incomplete', expandingDir, message)) : (dir) => git.listTreeFiles(dir);
-    docs: for (const entry of docEntries(snap)) {
+    docs: for (const rawEntry of docEntries(snap)) {
+      const parsedEntry = parseDocEntry(rawEntry);
+      const entry = validPath(rawEntry) && parsedEntry.path ? (parsedEntry.directory ? `${await correctCase(parsedEntry.path)}/` : await correctCase(parsedEntry.path)) : rawEntry;
       let files: string[];
       if (parseDocEntry(entry).directory) {
         expandingDir = parseDocEntry(entry).path;

@@ -16,6 +16,16 @@ async function analyze(root: string) {
 }
 const documentChanges = (report: ImpactReport) =>
   Object.fromEntries(report.changes.filter((change) => change.key.startsWith('document:')).map((change) => [change.key, change.kind]));
+// 断言 complete 为真（即零诊断）的用例需要齐备的工件：笔记与七画像。
+const minimalProfiles: Record<string, unknown> = {
+  'environments.yaml': { version: 1, environments: {} }, 'auth.yaml': { version: 1, actors: { guest: { kind: 'anonymous' } } },
+  'api-catalog.yaml': { version: 1, operations: {} }, 'pages.yaml': { version: 1, pages: {} },
+  'data-model.yaml': { version: 1, queries: {} }, 'fixtures.yaml': { version: 1, fixtures: {} }, 'guardrails.yaml': { allowedHosts: ['localhost'] },
+};
+async function seedArtifacts(root: string) {
+  await put(root, '.crosscheck/notes.md', '# 笔记\n');
+  for (const [name, value] of Object.entries(minimalProfiles)) await put(root, `.crosscheck/system/${name}`, JSON.stringify(value));
+}
 
 it('config 目录写法：目录内新增、修改、删除 .md 都被识别，非 .md 被忽略', async () => {
   const { root, git } = await repo();
@@ -80,3 +90,27 @@ it('文档目录超过单目录条目上限被截断时给出诊断，不把截�
   expect(code).toBe(2);
   expect(report.diagnostics.some((d) => d.code === 'doc-dir-incomplete' && d.side === 'current')).toBe(true);
 }, 60000);
+
+it('配置目录大小写与磁盘不一致时校正大小写，不误报 added', async () => {
+  const { root, git } = await repo();
+  await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [Docs/]');
+  await put(root, 'docs/a.md', '甲');
+  await seedArtifacts(root);
+  git('add', '.'); git('commit', '-m', '初始');
+  const { code, report } = await analyze(root);
+  expect(code).toBe(0);
+  expect(report.complete).toBe(true);
+  expect(documentChanges(report)).toEqual({});
+});
+
+it('配置显式文件大小写与磁盘不一致时同样校正', async () => {
+  const { root, git } = await repo();
+  await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [Docs/a.md]');
+  await put(root, 'docs/a.md', '甲');
+  await seedArtifacts(root);
+  git('add', '.'); git('commit', '-m', '初始');
+  const { code, report } = await analyze(root);
+  expect(code).toBe(0);
+  expect(report.complete).toBe(true);
+  expect(documentChanges(report)).toEqual({});
+});
