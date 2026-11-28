@@ -1,5 +1,5 @@
-import { AUTO_REVIEWER, Approvals, ArtifactError, ArtifactStore, BudgetTracker, contentHash, decodeNotesUtf8, loadProfile, NotesTextSchema, parseNotesRequirementDocs, PROFILE_FILES, PROFILE_SCHEMAS, ProjectConfigSchema, readProfileFiles, type Profile, type ProfileFile } from '@crosscheck/core';
-import { normalizeSafeProjectPath, synthesizeNotes, verifyEntrySources, walkProject } from '@crosscheck/discovery';
+import { AUTO_REVIEWER, Approvals, ArtifactError, ArtifactStore, BudgetTracker, CheckpointStore, contentHash, decodeNotesUtf8, loadProfile, NotesTextSchema, parseNotesRequirementDocs, PROFILE_FILES, PROFILE_SCHEMAS, ProjectConfigSchema, readProfileFiles, type Profile, type ProfileFile } from '@crosscheck/core';
+import { NOTES_SYSTEM, normalizeSafeProjectPath, projectFileFingerprints, synthesizeNotes, verifyEntrySources, walkProject } from '@crosscheck/discovery';
 import { sanitizeMultiline } from '@crosscheck/discovery/sanitize';
 import { createUsageObservationScope, type UsageObservationScope } from '@crosscheck/models';
 import YAML from 'yaml';
@@ -13,6 +13,7 @@ import { autoNotesDocsGuidance, expandAutoNotesDocs, NOTES_DISCOVERY_FILE } from
 import { NOTES_FILE } from './notes-path';
 import { profileCommand } from './profile';
 import { initDiagnosticDependencies } from './init-diagnostic';
+import { loadStageCheckpoint, stageCheckpointHooks } from './checkpoint';
 import { reviewCommand } from './review';
 
 export { NOTES_FILE } from './notes-path';
@@ -100,6 +101,14 @@ async function generateNotes(args: CliArgs, log: Logger, deps: CommandDependenci
   log(`登记文件 ${walk.files.length} 个，由模型按需读取`);
   sig.throwIfAborted();
   const models = resolveModels(config, 'extractor', context.deps, (line) => log(redactor.text(line)));
+  const store = new CheckpointStore(artifacts);
+  const stage = { store, id: 'notes-extract', stage: 'extract', log, fingerprint: async () => ({
+    files: contentHash(await projectFileFingerprints(args.project, walk.files, sig)),
+    config: contentHash(config),
+    models: contentHash(models.map((c) => c.ref)),
+    system: contentHash(NOTES_SYSTEM),
+  }) };
+  const resume = await loadStageCheckpoint(stage);
   const errors: string[] = [];
   const resilience = { ...deps.resilience, onAttemptError: (event: { ref: string; attempt: number; error: unknown; retryable: boolean }) => {
     try { deps.resilience?.onAttemptError?.(event); } catch { /* 外部观察者不得干扰记录。 */ }
@@ -122,7 +131,8 @@ async function generateNotes(args: CliArgs, log: Logger, deps: CommandDependenci
     projectRoot: args.project, files: walk.files, diagnostics: walk.diagnostics.map((line) => redactor.text(line)),
     previous: args.refresh && existing !== undefined ? redactor.text(existing) : undefined,
     clean: (text) => redactor.text(text),
-    models, budget: () => new BudgetTracker(config.budget.discovery), signal: sig, resilience,
+    models, budget: resume ? () => BudgetTracker.resume(config.budget.discovery, resume.budgetSnapshot) : () => new BudgetTracker(config.budget.discovery),
+    resumeMessages: resume?.messages, checkpoint: stageCheckpointHooks(stage), signal: sig, resilience,
     usageObserver: createCommandUsageObserver(args.project, 'init', 'extractor', config.pricing, deps, log), usageObservationScope,
   })).catch((error: unknown) => {
     if (sig.aborted && (error === sig.reason || error instanceof Error && error.name === 'AbortError')) throw error;
