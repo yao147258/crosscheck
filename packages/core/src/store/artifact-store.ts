@@ -120,7 +120,10 @@ export class ArtifactStore {
   }
   async remove(rel: string): Promise<void> {
     try { await unlink(await this.checked(rel, false)); }
-    catch (err) { throw this.error('删除', err); }
+    catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw this.error('删除', err);
+    }
   }
   async list(rel: string): Promise<string[]> {
     try { return await readdir(await this.checked(rel, false)); }

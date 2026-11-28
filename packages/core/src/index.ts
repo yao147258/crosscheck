@@ -12,6 +12,7 @@ export * from './profile/profile-files';
 export * from './workflow/run-inputs';
 export * from './workflow/drafts';
 export * from './store/artifact-store';
+export * from './store/checkpoint';
 export * from './store/user-config';
 export * from './store/evidence-path';
 export * from './approvals/hash';
