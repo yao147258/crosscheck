@@ -1,7 +1,8 @@
-import { Approvals, ArtifactStore, BudgetTracker, decodeNotesUtf8, PROFILE_FILES, PROFILE_SCHEMAS, ProjectConfigSchema, readProfileFiles, type ProfileFile } from '@crosscheck/core';
-import { discover, exploreProject, openApiPlugin, staticScanPlugin, synthesizeProfile, walkProject, type DiscoveryFact } from '@crosscheck/discovery';
+import { Approvals, ArtifactStore, BudgetTracker, CheckpointStore, contentHash, decodeNotesUtf8, PROFILE_FILES, PROFILE_SCHEMAS, ProjectConfigSchema, readProfileFiles, type ProfileFile } from '@crosscheck/core';
+import { discover, EXPLORE_SYSTEM, exploreProject, openApiPlugin, projectFileFingerprints, staticScanPlugin, SYNTHESIS_SYSTEM, synthesizeProfile, walkProject, type DiscoveryFact } from '@crosscheck/discovery';
 import { sanitizeContext } from '@crosscheck/discovery/sanitize';
 import { NOTES_FILE } from './notes-path';
+import { loadStageCheckpoint, stageCheckpointHooks } from './checkpoint';
 import type { CliArgs } from './args';
 import { createUsageObservationScope } from '@crosscheck/models';
 import { createCommandUsageObserver, loadModelContext, resolveModels, withCliProgress, withInterrupt, type CommandDependencies } from './context';
@@ -50,11 +51,22 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
     sig.throwIfAborted();
     // 全部画像已确认时无需探索，不调用模型。
     const explored: DiscoveryFact[] = [];
+    // 文件内容哈希只算一次：探索与画像合成的检查点指纹共用。
+    let filesHash = '';
     if (PROFILE_FILES.some((name) => !Object.hasOwn(existing, name))) {
       const walk = await walkProject(args.project, { signal: sig });
+      const store = new CheckpointStore(artifacts);
+      filesHash = contentHash(await projectFileFingerprints(args.project, walk.files, sig));
+      const stage = { store, id: 'profile-explore', stage: 'extract', log, fingerprint: async () => ({
+        files: filesHash, config: contentHash(config), notes: contentHash(notes ?? ''),
+        models: contentHash(models.map((c) => c.ref)), system: contentHash(EXPLORE_SYSTEM),
+      }) };
+      const resume = await loadStageCheckpoint(stage);
       const outcome = await withCliProgress((line) => log(redactor.text(line)), () => exploreProject({
         projectRoot: args.project, files: walk.files, facts: redactor.value(scan.facts), notes: redactor.text(notes),
-        clean: (text) => redactor.text(text), models, budget: () => new BudgetTracker(config.budget.discovery),
+        clean: (text) => redactor.text(text), models,
+        budget: resume ? () => BudgetTracker.resume(config.budget.discovery, resume.budgetSnapshot) : () => new BudgetTracker(config.budget.discovery),
+        resumeMessages: resume?.messages, checkpoint: stageCheckpointHooks(stage),
         signal: sig, resilience: deps.resilience, ...usage,
       })).catch((error: unknown) => {
         if (sig.aborted) throw error;
@@ -69,6 +81,12 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
         log(redactor.text(`模型探索未完成（${outcome.reason}）：${outcome.detail}；仅使用静态扫描事实`));
       }
     }
+    const synthStore = new CheckpointStore(artifacts);
+    // 每个合成步骤独立检查点；指纹与探索阶段共用同一份 filesHash，其余维度按本阶段输入计算。
+    const synthFingerprint = () => ({
+      files: filesHash, config: contentHash(config), notes: contentHash(notes ?? ''),
+      models: contentHash(models.map((c) => c.ref)), system: contentHash(SYNTHESIS_SYSTEM),
+    });
     const result = await synthesizeProfile({
       facts: redactor.value([...scan.facts, ...explored]),
       notes: redactor.text(notes),
@@ -76,6 +94,15 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
       cleanContext: (value) => redactor.value(value),
       models,
       budget: () => new BudgetTracker(config.budget.perCase),
+      checkpointForStep: async (files) => {
+        const step = { store: synthStore, stage: 'extract', log, id: `profile-synthesize:${files.join('+')}`, fingerprint: synthFingerprint };
+        const stepResume = await loadStageCheckpoint(step);
+        return {
+          resumeMessages: stepResume?.messages,
+          budget: stepResume ? BudgetTracker.resume(config.budget.perCase, stepResume.budgetSnapshot) : undefined,
+          checkpoint: stageCheckpointHooks(step),
+        };
+      },
       signal: sig,
       resilience: deps.resilience,
       ...usage,
