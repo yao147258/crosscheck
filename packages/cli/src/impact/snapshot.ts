@@ -204,6 +204,7 @@ export async function loadImpactSnapshots(project: string, since: string, signal
     }
     return corrected;
   };
+  const dirExpansions = { base: new Map<string, number>(), current: new Map<string, number>() };
   for (const side of ['base', 'current'] as const) {
     const snap = side === 'base' ? base : current;
     // 当前侧读磁盘，基线侧读 Git 对象；两侧共用同一套展开规则。目录允许为空：某一侧可能还没有该目录。
@@ -216,7 +217,7 @@ export async function loadImpactSnapshots(project: string, since: string, signal
       let files: string[];
       if (parseDocEntry(entry).directory) {
         expandingDir = parseDocEntry(entry).path;
-        try { files = await expandRequirementDocs([entry], lister, signal, { allowEmpty: true }); }
+        try { files = await expandRequirementDocs([entry], lister, signal, { allowEmpty: true }); dirExpansions[side].set(expandingDir, files.length); }
         catch (e) { abort(); if (e instanceof ImpactHostError) throw e; if (e instanceof ProjectHostError) throw new ImpactHostError('需求文档目录读取失败'); diag(snap, 'restricted-input', '', '需求文档目录无法展开或超过上限'); continue; }
       } else files = [entry];
       for (const file of files) {
@@ -229,6 +230,13 @@ export async function loadImpactSnapshots(project: string, since: string, signal
         if (!admit(normalized)) break docs;
         declaredDocs[side].add(normalized); docs.add(normalized);
       }
+    }
+  }
+  // 目录写错（如 dcos/）在两侧都展开为空时给诊断；只在一侧登记或为空可能只是新增的合法空目录。
+  for (const [dir, baseCount] of dirExpansions.base) {
+    if (baseCount === 0 && dirExpansions.current.get(dir) === 0) {
+      diag(base, 'doc-dir-empty', dir, '需求文档目录没有展开出任何文件，请检查路径');
+      diag(current, 'doc-dir-empty', dir, '需求文档目录没有展开出任何文件，请检查路径');
     }
   }
   await git.populate([...docs]);

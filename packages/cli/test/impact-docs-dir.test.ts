@@ -103,6 +103,27 @@ it('配置目录大小写与磁盘不一致时校正大小写，不误报 added'
   expect(documentChanges(report)).toEqual({});
 });
 
+it('两侧目录条目都展开为空时给出诊断', async () => {
+  const { root, git } = await repo();
+  await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [dcos/]');
+  git('add', '.'); git('commit', '-m', '初始');
+  const { code, report } = await analyze(root);
+  expect(code).toBe(2);
+  expect(report.changes).toEqual([]);
+  expect(report.diagnostics.filter((d) => d.code === 'doc-dir-empty').map((d) => d.side).sort()).toEqual(['base', 'current']);
+});
+
+it('目录只在一侧登记或只在一侧为空时不诊断', async () => {
+  const { root, git } = await repo();
+  await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [docs/]');
+  await seedArtifacts(root);
+  git('add', '.'); git('commit', '-m', '初始');
+  await put(root, 'docs/x.md', '新'); git('add', 'docs/x.md');
+  const { code, report } = await analyze(root);
+  expect(code).toBe(0);
+  expect(report.diagnostics.some((d) => d.code === 'doc-dir-empty')).toBe(false);
+});
+
 it('配置显式文件大小写与磁盘不一致时同样校正', async () => {
   const { root, git } = await repo();
   await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [Docs/a.md]');

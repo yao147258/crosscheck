@@ -44,6 +44,7 @@ const messages: Record<string, string> = {
   'invalid-source': '来源路径无效', 'concurrent-change': '读取期间文件或目录发生变化',
   'history-incomplete': '当前文件没有基线历史，可能未跟踪或被忽略',
   'doc-dir-incomplete': '需求文档目录展开不完整，可能遗漏文件',
+  'doc-dir-empty': '需求文档目录没有展开出任何文件，请检查路径',
   'input-error': '输入或基线不可用，无法完成分析', 'host-error': '宿主读取失败，无法完成分析', 'cancelled': '分析已取消',
 };
 
