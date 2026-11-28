@@ -82,10 +82,14 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
       }
     }
     const synthStore = new CheckpointStore(artifacts);
+    // 回放首条消息内嵌的事实与已确认画像：哈希与实际传给 synthesizeProfile 的同一份值，每次调用只算一次。
+    const factsHash = contentHash(redactor.value([...scan.facts, ...explored]));
+    const existingHash = contentHash(sanitizeContext(redactor.value(existing)));
     // 每个合成步骤独立检查点；指纹与探索阶段共用同一份 filesHash，其余维度按本阶段输入计算。
     const synthFingerprint = () => ({
       files: filesHash, config: contentHash(config), notes: contentHash(notes ?? ''),
       models: contentHash(models.map((c) => c.ref)), system: contentHash(SYNTHESIS_SYSTEM),
+      facts: factsHash, existing: existingHash,
     });
     const result = await synthesizeProfile({
       facts: redactor.value([...scan.facts, ...explored]),

@@ -67,3 +67,21 @@ it('现场变化时检查点失效并从头开始', async () => {
   expect(log.join('\n')).toMatch(/检查点失效（files 已变化）/);
   expect(JSON.stringify(second.doGenerateCalls[0]?.prompt)).not.toContain('上次运行在第');
 });
+
+it('--refresh 下旧笔记变化时检查点失效并从头开始', async () => {
+  const { root, home } = await makeProject();
+  const artifacts = new ArtifactStore(root);
+  await artifacts.writeBytes('notes.md', Buffer.from(NOTES));
+  const args = { command: 'init', project: root, refresh: true } as CliArgs;
+  const first = scriptedModel([{ toolCalls: [{ name: 'list_dir', input: {} }] }, { error: new Error('网络中断') }]);
+  expect(await initCommand(args, () => {}, { userConfigHome: home, resilience: { retries: 0 }, modelOptions: { env: {}, factories: { openai: () => first } } })).toBe(2);
+  const saved = JSON.parse(await readFile(path.join(root, '.crosscheck', 'checkpoints', 'notes-extract.json'), 'utf8'));
+  // 回放首条消息内嵌旧笔记：指纹必须覆盖它
+  expect(saved.fingerprint.previous).toMatch(/^sha256:/);
+  await artifacts.writeBytes('notes.md', Buffer.from('# 项目笔记 v2\n\n## 需求文档\n\n未发现'));
+  const log: string[] = [];
+  const second = scriptedModel([{ toolCalls: [{ name: 'list_dir', input: {} }] }, { toolCalls: [{ name: 'finish', input: { markdown: NOTES } }] }]);
+  expect(await initCommand(args, (line) => log.push(line), { userConfigHome: home, resilience: { retries: 0 }, modelOptions: { env: {}, factories: { openai: () => second } } })).toBe(0);
+  expect(log.join('\n')).toMatch(/检查点失效（previous 已变化）/);
+  expect(JSON.stringify(second.doGenerateCalls[0]?.prompt)).not.toContain('上次运行在第');
+});

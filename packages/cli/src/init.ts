@@ -107,6 +107,9 @@ async function generateNotes(args: CliArgs, log: Logger, deps: CommandDependenci
     config: contentHash(config),
     models: contentHash(models.map((c) => c.ref)),
     system: contentHash(NOTES_SYSTEM),
+    // 回放首条消息内嵌旧笔记与扫描诊断：任一变化都必须从头开始，避免回放过期证据。
+    previous: contentHash(args.refresh && existing !== undefined ? existing : null),
+    diagnostics: contentHash(walk.diagnostics),
   }) };
   const resume = await loadStageCheckpoint(stage);
   const errors: string[] = [];
