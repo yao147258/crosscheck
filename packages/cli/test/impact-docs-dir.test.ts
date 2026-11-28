@@ -124,6 +124,31 @@ it('目录只在一侧登记或只在一侧为空时不诊断', async () => {
   expect(report.diagnostics.some((d) => d.code === 'doc-dir-empty')).toBe(false);
 });
 
+it('两个目录合计超过 100 个文件时给出诊断并停止展开', async () => {
+  const { root, git } = await repo();
+  await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [d1/, d2/]');
+  await Promise.all([
+    ...Array.from({ length: 60 }, (_, i) => put(root, `d1/a-${i}.md`, '一')),
+    ...Array.from({ length: 60 }, (_, i) => put(root, `d2/b-${i}.md`, '二')),
+  ]);
+  git('add', '.'); git('commit', '-m', '初始');
+  const { code, report } = await analyze(root);
+  expect(code).toBe(2);
+  expect(report.diagnostics.some((d) => d.code === 'doc-file-limit' && d.side === 'base')).toBe(true);
+  expect(report.diagnostics.some((d) => d.code === 'doc-file-limit' && d.side === 'current')).toBe(true);
+});
+
+it('单目录恰好 100 个文件时不诊断', async () => {
+  const { root, git } = await repo();
+  await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [d1/]');
+  await Promise.all(Array.from({ length: 100 }, (_, i) => put(root, `d1/a-${i}.md`, '一')));
+  await seedArtifacts(root);
+  git('add', '.'); git('commit', '-m', '初始');
+  const { code, report } = await analyze(root);
+  expect(code).toBe(0);
+  expect(report.complete).toBe(true);
+});
+
 it('配置显式文件大小写与磁盘不一致时同样校正', async () => {
   const { root, git } = await repo();
   await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [Docs/a.md]');

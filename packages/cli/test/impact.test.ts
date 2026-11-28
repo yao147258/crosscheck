@@ -90,7 +90,9 @@ it('六千缺失文档的 Git 查询与 JSON 报告有界，不把截断当无�
   const spy = vi.mocked(execFile); spy.mockClear();
   const { code, report, output } = await run(root);
   expect(code).toBe(2); expect(report.complete).toBe(false);
-  expect(report.diagnostics.some((d) => d.code === 'file-limit')).toBe(true);
+  // 需求文档现在有每侧 100 个的去重上限：六千显式条目在第 101 个处给出 doc-file-limit 并停止展开，
+  // 候选并集因此到不了 2000，原来的 file-limit 断言改为按新口径断言 doc-file-limit。
+  expect(report.diagnostics.some((d) => d.code === 'doc-file-limit')).toBe(true);
   expect(spy.mock.calls.length).toBeLessThan(100);
   expect(output.length).toBeLessThan(2000000);
   expect(report.diagnostics.some((d) => d.file === 'missing-5999.md')).toBe(false);

@@ -205,6 +205,9 @@ export async function loadImpactSnapshots(project: string, since: string, signal
     return corrected;
   };
   const dirExpansions = { base: new Map<string, number>(), current: new Map<string, number>() };
+  // 与 reqs 一致：上限按每侧全部条目去重合计，而不是按单个目录条目计算。
+  const MAX_DOC_FILES = 100;
+  const docFiles = { base: new Set<string>(), current: new Set<string>() };
   for (const side of ['base', 'current'] as const) {
     const snap = side === 'base' ? base : current;
     // 当前侧读磁盘，基线侧读 Git 对象；两侧共用同一套展开规则。目录允许为空：某一侧可能还没有该目录。
@@ -221,11 +224,13 @@ export async function loadImpactSnapshots(project: string, since: string, signal
         catch (e) { abort(); if (e instanceof ImpactHostError) throw e; if (e instanceof ProjectHostError) throw new ImpactHostError('需求文档目录读取失败'); diag(snap, 'restricted-input', '', '需求文档目录无法展开或超过上限'); continue; }
       } else files = [entry];
       for (const file of files) {
+        const normalized = normalize(file);
+        if (!docFiles[side].has(normalized) && docFiles[side].size >= MAX_DOC_FILES) { diag(snap, 'doc-file-limit', entry, '需求文档超过 100 个文件上限'); break docs; }
+        docFiles[side].add(normalized);
         if (!validPath(file)) {
           if (snap.diagnostics.length >= MAX_FILES) { fileLimit(); break docs; }
           diag(snap, 'restricted-input', '', '需求文档路径不安全'); continue;
         }
-        const normalized = normalize(file);
         if (!normalized) { diag(snap, 'restricted-input', '', '需求文档路径不安全'); continue; }
         if (!admit(normalized)) break docs;
         declaredDocs[side].add(normalized); docs.add(normalized);
