@@ -416,16 +416,20 @@ it('基线模块清单超过两千也在索引查询前截断，不输出未检�
   expect(result.current.files.some((f) => f.file.endsWith('M2299.yaml'))).toBe(false);
   expect(result.base.files).toContainEqual({ file: '.crosscheck/requirements', state: 'invalid' });
 }, 30000);
-it('超过两千个缺失文档在资源访问前截断候选，报告有界且不伪造删除', async () => {
+it('六千缺失文档在每侧 100 个上限处截断候选，报告有界且不伪造删除', async () => {
   const { root, git } = await repo();
   await put(root, '.crosscheck/config.yaml', 'requirementsDocs: [z-existing.md]');
   await put(root, 'z-existing.md', '保留原文'); git('add', '.'); git('commit', '-m', '初始');
   await put(root, '.crosscheck/config.yaml', JSON.stringify({ requirementsDocs: [...Array.from({ length: 6000 }, (_, i) => `missing-${i}.md`), 'z-existing.md'] }));
   const result = await loadImpactSnapshots(root, 'HEAD');
+  // 需求文档有每侧 100 个去重上限：当前侧六千条目在第 101 个处给出 doc-file-limit 并停止展开，
+  // 候选并集因此到不了 2000；基线侧仍按已提交配置只登记 z-existing.md，无诊断。
+  // 旧版曾断言 diagnostics.length < 2010 作为上界兜底；自第 101 个条目改为经 doc-file-limit 终止展开后，
+  // 诊断数量天然有界，该上界已失去意义，不再恢复。
+  expect(result.current.diagnostics.some((d) => d.code === 'doc-file-limit')).toBe(true);
+  expect(result.base.diagnostics.some((d) => d.code === 'doc-file-limit')).toBe(false);
   for (const snapshot of [result.base, result.current]) {
-    expect(snapshot.diagnostics).toContainEqual({ code: 'file-limit', message: '两侧相关文件候选并集超过 2000 个上限，未检查范围无法确认' });
     expect(new Set(snapshot.files.map((f) => f.file)).size).toBeLessThanOrEqual(2000);
-    expect(snapshot.diagnostics.length).toBeLessThan(2010);
     expect(snapshot.files.some((f) => f.file === 'missing-5999.md')).toBe(false);
   }
   expect(compareSnapshots(result.base, result.current).some((c) => c.key === 'document:z-existing.md' && c.kind === 'deleted')).toBe(false);

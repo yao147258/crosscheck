@@ -1,8 +1,8 @@
 export type { DiscoveryContext, DiscoveryDiagnostic, DiscoveryFact, DiscoveryPlugin, DiscoveryResult, DiscoverySource, ProjectEntry, ProjectLister, ProjectReader } from './types';
 export { DEFAULT_IGNORES, WALK_LIMITS, parseGitignore, walkProject } from './walk';
 export type { FileEntry, WalkResult } from './walk';
-export { createProjectReader, isSafeProjectPath, normalizeSafeProjectPath } from './files';
-export { REQUIREMENT_DOC_LIMITS, createDiskDocLister, expandRequirementDocs, parseDocEntry } from './requirement-docs';
+export { ProjectHostError, createProjectReader, isSafeProjectPath, normalizeSafeProjectPath } from './files';
+export { REQUIREMENT_DOC_LIMITS, createDiskDocLister, expandRequirementDocs, parseDocEntry, DocFileLimitError } from './requirement-docs';
 export type { DocDirLister } from './requirement-docs';
 export { discover } from './discover';
 export { staticScanPlugin } from './static-scan';

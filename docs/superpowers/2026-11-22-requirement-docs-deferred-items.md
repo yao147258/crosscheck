@@ -1,7 +1,7 @@
 # 需求文档目录与笔记发现：延期项清单
 
 日期：2026-11-22
-状态：未处理，仅作记录
+状态：A1–A6 与 B2 已于 2026-11-28 处理（见 docs/superpowers/specs/2026-11-28-impact-deferred-fixes-design.md），其余仍未处理，仅作记录
 
 来源：`2026-11-20-requirement-docs-discovery` 实施过程中的任务评审与最终整分支评审。
 这些问题经评审判定**不阻塞合并**，已随分支合入 `main`（`2022a41`）而未修复。
@@ -17,19 +17,19 @@
 
 | # | 问题 | 位置 | 影响 | 建议 |
 |---|---|---|---|---|
-| A1 | `impact` 当前侧的磁盘列目录没有传 `onDiagnostic` | `packages/cli/src/impact/snapshot.ts`（当前侧 `createDiskDocLister(...)` 调用处） | 跳过符号链接、单目录超过 5000 条被截断时都不提示。截断时磁盘侧按 `opendir` 顺序截断，Git 侧不截断，第 5000 条之后的 `.md` 会被误报成 `deleted`。需求目录要有 5000 个以上条目才会触发。 | 传入诊断回调，把截断转成 `restricted-input`，让结果标为不完整 |
-| A2 | 当前侧磁盘 I/O 故障被降级 | `snapshot.ts` 展开处的 catch；`packages/discovery/src/files.ts` 的 `list` 对 EACCES 抛普通 `Error` | 目录读取失败变成"分析不完整"（退出码 2），而同一错误在 `readCurrent` 里是 `ImpactHostError`（退出码 3）。 | 让磁盘 lister 的宿主类错误能被识别并上抛；`reqs` 侧同理（见 B2） |
-| A3 | 当前侧目录写错时没有任何提示 | `snapshot.ts`（展开用了 `allowEmpty`） | 例如把 `docs/` 写成 `dcos/`，既没有节点也没有诊断；显式文件写错倒有 `missing-document`。 | 两侧展开结果都为空时给一条诊断 |
-| A4 | 需求范围变化提醒不覆盖笔记来源 | `packages/core/src/impact/analyze.ts:102` | 只在 config 的 `requirementsDocs` 变化时提示"需求文档范围发生变化"。清单来自笔记时，改小节不触发该提醒（笔记本身的变更仍会列出）。 | 清单来源为笔记时，笔记小节变化也触发该提醒 |
-| A5 | Windows 目录大小写不一致 | `packages/cli/src/impact/git.ts` 的 `listTreeFiles` 与磁盘 lister | 把 `docs/` 写成 `Docs/`：磁盘不区分大小写能列出，Git 的字面 pathspec 区分大小写，一个也找不到，所有文档被报成 `added`。显式文件路径在本次改动前就有同样问题。 | 展开前校正大小写，或两侧都按区分大小写处理并给诊断 |
-| A6 | 100 个文件上限口径不一致 | `snapshot.ts`（对每个条目单独调用展开） | `reqs` 按全部条目合计，`impact` 按每个条目单独算。配两个各 60 个文件的目录，`reqs` 报错，`impact` 照常接受。 | `impact` 先合并条目再展开，使上限按总数计算 |
+| A1 | （已处理）`impact` 当前侧的磁盘列目录没有传 `onDiagnostic` | `packages/cli/src/impact/snapshot.ts`（当前侧 `createDiskDocLister(...)` 调用处） | 跳过符号链接、单目录超过 5000 条被截断时都不提示。截断时磁盘侧按 `opendir` 顺序截断，Git 侧不截断，第 5000 条之后的 `.md` 会被误报成 `deleted`。需求目录要有 5000 个以上条目才会触发。 | 传入诊断回调，把截断转成 `restricted-input`，让结果标为不完整 |
+| A2 | （已处理）当前侧磁盘 I/O 故障被降级 | `snapshot.ts` 展开处的 catch；`packages/discovery/src/files.ts` 的 `list` 对 EACCES 抛普通 `Error` | 目录读取失败变成"分析不完整"（退出码 2），而同一错误在 `readCurrent` 里是 `ImpactHostError`（退出码 3）。 | 让磁盘 lister 的宿主类错误能被识别并上抛；`reqs` 侧同理（见 B2） |
+| A3 | （已处理）当前侧目录写错时没有任何提示 | `snapshot.ts`（展开用了 `allowEmpty`） | 例如把 `docs/` 写成 `dcos/`，既没有节点也没有诊断；显式文件写错倒有 `missing-document`。 | 两侧展开结果都为空时给一条诊断 |
+| A4 | （已处理）需求范围变化提醒不覆盖笔记来源 | `packages/core/src/impact/analyze.ts:102` | 只在 config 的 `requirementsDocs` 变化时提示"需求文档范围发生变化"。清单来自笔记时，改小节不触发该提醒（笔记本身的变更仍会列出）。 | 清单来源为笔记时，笔记小节变化也触发该提醒 |
+| A5 | （已处理）Windows 目录大小写不一致 | `packages/cli/src/impact/git.ts` 的 `listTreeFiles` 与磁盘 lister | 把 `docs/` 写成 `Docs/`：磁盘不区分大小写能列出，Git 的字面 pathspec 区分大小写，一个也找不到，所有文档被报成 `added`。显式文件路径在本次改动前就有同样问题。 | 展开前校正大小写，或两侧都按区分大小写处理并给诊断 |
+| A6 | （已处理）100 个文件上限口径不一致 | `snapshot.ts`（对每个条目单独调用展开） | `reqs` 按全部条目合计，`impact` 按每个条目单独算。配两个各 60 个文件的目录，`reqs` 报错，`impact` 照常接受。 | `impact` 先合并条目再展开，使上限按总数计算 |
 
 ## B. 低风险（体验与边缘情况）
 
 | # | 问题 | 位置 | 说明 |
 |---|---|---|---|
 | B1 | 围栏代码块里以 `#` 开头的行被当成标题 | `packages/core/src/schema/notes.ts`（`parseNotesRequirementDocs`） | 会让"需求文档"小节提前结束；按约定写的笔记里几乎不会出现，最坏结果是少列几个文档，且有人工审核兜底。 |
-| B2 | `reqs` 展开阶段的 I/O 错误按退出码 2 处理 | `packages/cli/src/reqs.ts` 展开处 catch | 严格说应属宿主错误（3）。计划就这样规定，偏保守，不会产出错误结果。 |
+| B2 | （已处理）`reqs` 展开阶段的 I/O 错误按退出码 2 处理 | `packages/cli/src/reqs.ts` 展开处 catch | 严格说应属宿主错误（3）。计划就这样规定，偏保守，不会产出错误结果。 |
 | B3 | `impact` 展开失败的诊断 `file` 为空 | `snapshot.ts` 展开处 catch | 看不出是哪个目录条目失败；可填 `parseDocEntry(entry).path`。 |
 | B4 | 磁盘遍历没有文件数早停 | `packages/discovery/src/requirement-docs.ts`（`createDiskDocLister`） | 100 个上限要等整棵树列完才检查；时间开销有界（单目录 5000 条、深度 8），结果正确。 |
 | B5 | 忽略目录区分大小写 | `requirement-docs.ts`（`SKIPPED_DIRS`） | Windows 上的 `Node_Modules` 不会被跳过；磁盘与 Git 两侧行为一致，不会造成 `impact` 分歧。 |
@@ -65,3 +65,4 @@
 
 - 显式绝对路径被静默改写成项目相对路径（`8757cd8`）。
 - 文档补充"`impact` 不要求笔记已确认"（`2022a41`）。
+- A1–A6 与 B2 已随 2026-11-28 的修复处理：宿主类目录读取故障上抛（退出码 3）、目录展开不完整/两侧为空/超 100 个文件的诊断、磁盘大小写校正与笔记来源的范围变化提醒。设计见 `docs/superpowers/specs/2026-11-28-impact-deferred-fixes-design.md`。

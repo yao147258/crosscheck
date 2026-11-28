@@ -8,6 +8,9 @@ const MAX_BYTES = 1024 * 1024;
 /** 路径被安全规则拒绝，不等同于宿主读取故障。 */
 export class UnsafeProjectPathError extends Error {}
 
+/** 宿主读取故障（权限、I/O 等）；调用方应按宿主错误处理，而不是输入问题。 */
+export class ProjectHostError extends Error {}
+
 export function isCredential(name: string): boolean {
   const lower = name.toLowerCase();
   return (lower.startsWith('.env') && lower !== '.env.example') ||
@@ -37,7 +40,7 @@ export function createProjectReader(projectRoot: string): ProjectLister {
       }
       let root: string;
       try { root = await realpath(projectRoot); }
-      catch { signal?.throwIfAborted(); throw new Error('读取项目文件失败'); }
+      catch { signal?.throwIfAborted(); throw new ProjectHostError('读取项目文件失败'); }
       signal?.throwIfAborted();
       let current = root;
       try {
@@ -80,6 +83,8 @@ export function createProjectReader(projectRoot: string): ProjectLister {
           return [];
         }
         if (error instanceof Error && !('code' in error)) throw error;
+        // ENOTDIR 属于输入问题（声明的目录其实是文件）；其余带码错误按宿主故障上抛。
+        if (typeof (error as NodeJS.ErrnoException).code === 'string' && (error as NodeJS.ErrnoException).code !== 'ENOTDIR') throw new ProjectHostError('读取项目文件失败');
         throw new Error('读取项目文件失败');
       }
     },

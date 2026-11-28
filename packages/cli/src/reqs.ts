@@ -3,7 +3,7 @@ import { extractRequirements } from '@crosscheck/requirements';
 import { createUsageObservationScope } from '@crosscheck/models';
 import type { CliArgs } from './args';
 import { createCommandUsageObserver, loadModelContext, resolveModels, withInterrupt, type CommandDependencies } from './context';
-import { createDiskDocLister, createProjectReader, expandRequirementDocs, walkProject } from '@crosscheck/discovery';
+import { createDiskDocLister, createProjectReader, expandRequirementDocs, ProjectHostError, walkProject } from '@crosscheck/discovery';
 import { autoNotesDocsGuidance, expandAutoNotesDocs, readRequirementDocuments, resolveRequirementEntries } from './documents';
 
 export async function reqsCommand(args: CliArgs, log: (s: string) => void, deps: CommandDependencies = {}, signal?: AbortSignal): Promise<number> {
@@ -31,6 +31,8 @@ export async function reqsCommand(args: CliArgs, log: (s: string) => void, deps:
       }
     } catch (error) {
       sig.throwIfAborted();
+      // 宿主类读取故障不按输入问题降级，交由顶层按宿主错误退出 3。
+      if (error instanceof ProjectHostError) throw error;
       const message = error instanceof Error ? error.message : '需求文档展开失败';
       log(redactor.text(resolved.from === 'auto-notes' ? autoNotesDocsGuidance(message) : message));
       return 2;

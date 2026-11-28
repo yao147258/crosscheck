@@ -1,9 +1,9 @@
 import { constants } from 'node:fs';
-import { lstat, open, opendir } from 'node:fs/promises';
+import { lstat, open, opendir, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
 import { ModuleCasesSchema, ModuleClausesSchema, NotesTextSchema, decodeNotesUtf8, parseNotesRequirementDocs, PROFILE_FILES, PROFILE_SCHEMAS, ProfileSchema, ProjectConfigSchema, type ImpactSnapshot } from '@crosscheck/core';
-import { createDiskDocLister, createProjectReader, expandRequirementDocs, isSafeProjectPath, parseDocEntry, type DocDirLister } from '@crosscheck/discovery';
+import { createDiskDocLister, createProjectReader, DocFileLimitError, expandRequirementDocs, isSafeProjectPath, parseDocEntry, ProjectHostError, type DocDirLister } from '@crosscheck/discovery';
 import { ImpactHostError, ImpactInputError, openBaseline } from './git';
 export { ImpactHostError, ImpactInputError } from './git';
 
@@ -184,26 +184,76 @@ export async function loadImpactSnapshots(project: string, since: string, signal
     const text = snap.nodes.find((n) => n.kind === 'notes')?.value;
     return typeof text === 'string' ? parseNotesRequirementDocs(text) : [];
   };
+  // 大小写校正：磁盘不区分大小写而 Git 字面 pathspec 区分，配置写错大小写会把全部文档误报成 added。
+  // 从仓库根逐段按磁盘实际条目名校正，两侧共用；找不到或列目录失败时保留原路径，交给下游诊断。
+  const caseNames = new Map<string, string[] | null>();
+  const correctCase = async (entryPath: string): Promise<string> => {
+    let prefix = '', corrected = '';
+    for (const part of entryPath.split('/')) {
+      let names = caseNames.get(prefix);
+      if (names === undefined) {
+        try { names = (await readdir(prefix ? path.join(git.root, ...prefix.split('/')) : git.root)).sort(); }
+        catch { names = null; }
+        caseNames.set(prefix, names);
+      }
+      if (!names) return entryPath;
+      const match = names.find((name) => name.toLowerCase() === part.toLowerCase());
+      if (!match) return entryPath;
+      corrected = corrected ? `${corrected}/${match}` : match;
+      prefix = corrected;
+    }
+    return corrected;
+  };
+  const dirExpansions = { base: new Map<string, number>(), current: new Map<string, number>() };
+  // 与 reqs 一致：上限按每侧全部条目去重合计，而不是按单个目录条目计算。
+  const MAX_DOC_FILES = 100;
+  const docFiles = { base: new Set<string>(), current: new Set<string>() };
   for (const side of ['base', 'current'] as const) {
     const snap = side === 'base' ? base : current;
     // 当前侧读磁盘，基线侧读 Git 对象；两侧共用同一套展开规则。目录允许为空：某一侧可能还没有该目录。
-    const lister: DocDirLister = side === 'current' ? createDiskDocLister(createProjectReader(git.root)) : (dir) => git.listTreeFiles(dir);
-    docs: for (const entry of docEntries(snap)) {
+    // 列目录的截断、符号链接跳过等不完整信号要落到当前侧诊断，避免把截断当无影响。
+    let expandingDir = '';
+    const lister: DocDirLister = side === 'current' ? createDiskDocLister(createProjectReader(git.root), (message) => {
+      // 入口目录 ENOENT（目录整体不存在）是合法状态：由 doc-dir-empty / missing-document 语义兜底，
+      // 不算展开不完整；截断、符号链接跳过、读取失败等其他信号照常上报。
+      if (message.includes('目录已不存在')) return;
+      diag(snap, 'doc-dir-incomplete', expandingDir, message);
+    }) : (dir) => git.listTreeFiles(dir);
+    docs: for (const rawEntry of docEntries(snap)) {
+      const parsedEntry = parseDocEntry(rawEntry);
+      const entry = validPath(rawEntry) && parsedEntry.path ? (parsedEntry.directory ? `${await correctCase(parsedEntry.path)}/` : await correctCase(parsedEntry.path)) : rawEntry;
       let files: string[];
       if (parseDocEntry(entry).directory) {
-        try { files = await expandRequirementDocs([entry], lister, signal, { allowEmpty: true }); }
-        catch (e) { abort(); if (e instanceof ImpactHostError) throw e; diag(snap, 'restricted-input', '', '需求文档目录无法展开或超过上限'); continue; }
+        expandingDir = parseDocEntry(entry).path;
+        try { files = await expandRequirementDocs([entry], lister, signal, { allowEmpty: true }); dirExpansions[side].set(expandingDir, files.length); }
+        catch (e) {
+          abort();
+          if (e instanceof ImpactHostError) throw e;
+          if (e instanceof ProjectHostError) throw new ImpactHostError('需求文档目录读取失败');
+          // 单目录展开即超 100 上限：与每侧计数门槛一致报 doc-file-limit，file 为触发的条目，并停止本侧展开。
+          if (e instanceof DocFileLimitError) { diag(snap, 'doc-file-limit', entry, '需求文档超过 100 个文件上限'); break docs; }
+          diag(snap, 'restricted-input', '', '需求文档目录无法展开或超过上限'); continue;
+        }
       } else files = [entry];
       for (const file of files) {
+        const normalized = normalize(file);
+        if (!docFiles[side].has(normalized) && docFiles[side].size >= MAX_DOC_FILES) { diag(snap, 'doc-file-limit', entry, '需求文档超过 100 个文件上限'); break docs; }
+        docFiles[side].add(normalized);
         if (!validPath(file)) {
           if (snap.diagnostics.length >= MAX_FILES) { fileLimit(); break docs; }
           diag(snap, 'restricted-input', '', '需求文档路径不安全'); continue;
         }
-        const normalized = normalize(file);
         if (!normalized) { diag(snap, 'restricted-input', '', '需求文档路径不安全'); continue; }
         if (!admit(normalized)) break docs;
         declaredDocs[side].add(normalized); docs.add(normalized);
       }
+    }
+  }
+  // 目录写错（如 dcos/）在两侧都展开为空时给诊断；只在一侧登记或为空可能只是新增的合法空目录。
+  for (const [dir, baseCount] of dirExpansions.base) {
+    if (baseCount === 0 && dirExpansions.current.get(dir) === 0) {
+      diag(base, 'doc-dir-empty', dir, '需求文档目录没有展开出任何文件，请检查路径');
+      diag(current, 'doc-dir-empty', dir, '需求文档目录没有展开出任何文件，请检查路径');
     }
   }
   await git.populate([...docs]);
