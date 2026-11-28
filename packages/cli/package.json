@@ -8,6 +8,7 @@
   "repository": { "type": "git", "url": "https://github.com/yao147258/crosscheck.git" },
   "engines": { "node": ">=22.12" },
   "dependencies": {
+    "@crosscheck/agent": "workspace:^",
     "@crosscheck/core": "workspace:^",
     "@crosscheck/discovery": "workspace:^",
     "@crosscheck/requirements": "workspace:^",
