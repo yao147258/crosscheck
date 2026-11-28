@@ -69,12 +69,12 @@ export class ArtifactStore {
       throw this.error('读取', err);
     }
   }
-  async writeBytes(rel: string, bytes: Uint8Array): Promise<void> {
+  async writeBytes(rel: string, bytes: Uint8Array, options?: { mode?: number }): Promise<void> {
     let tmp: string | undefined;
     try {
       const abs = await this.checked(rel, true);
       tmp = `${abs}.${process.pid}.${randomUUID()}.tmp`;
-      await writeFile(tmp, bytes, { flag: 'wx' });
+      await writeFile(tmp, bytes, { flag: 'wx', mode: options?.mode });
       await this.renameRetrying(tmp, abs);
     } catch (err) { throw this.error('写入', err); }
     finally { if (tmp) await unlink(tmp).catch(() => {}); }
@@ -162,8 +162,8 @@ export class ArtifactStore {
     try { return this.parse(JSON.parse(bytes.toString('utf8')), schema, rel); }
     catch (err) { throw this.error('解析', err); }
   }
-  async writeJson(rel: string, data: unknown): Promise<void> {
-    try { await this.writeBytes(rel, Buffer.from(`${JSON.stringify(data, null, 2)}\n`)); }
+  async writeJson(rel: string, data: unknown, options?: { mode?: number }): Promise<void> {
+    try { await this.writeBytes(rel, Buffer.from(`${JSON.stringify(data, null, 2)}\n`), options); }
     catch (err) { throw this.error('写入', err); }
   }
   async loadClauses(module: string): Promise<Clause[]> { assertModule(module); return (await this.readYaml(`requirements/${module}.yaml`, ModuleClausesSchema)) ?? []; }

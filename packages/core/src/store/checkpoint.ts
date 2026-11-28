@@ -25,7 +25,8 @@ export class CheckpointStore {
   private rel(id: string): string { return `checkpoints/${id.replaceAll(':', '_')}.json`; }
 
   async save(record: CheckpointFile): Promise<void> {
-    await this.artifacts.writeJson(this.rel(record.checkpointId), CheckpointFileSchema.parse(record));
+    // 检查点含完整模型对话轨迹，POSIX 下仅属主可读写；Windows 忽略该位。
+    await this.artifacts.writeJson(this.rel(record.checkpointId), CheckpointFileSchema.parse(record), { mode: 0o600 });
   }
 
   /** 缺失或损坏一律视为无检查点（从头开始），不抛错。 */

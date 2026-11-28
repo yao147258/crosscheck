@@ -1,8 +1,11 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArtifactStore, CheckpointFileSchema, CheckpointStore } from '../src/index';
+
+vi.mock('node:fs/promises', { spy: true });
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true }))); });
@@ -20,6 +23,20 @@ const record = () => ({
 });
 
 describe('CheckpointStore', () => {
+  it('save 以 0600 模式落盘（检查点含完整模型对话轨迹；Windows 忽略 POSIX 位）', async () => {
+    const checkpoints = await store();
+    const actual = await vi.importActual<typeof fs>('node:fs/promises');
+    const modes: Array<number | undefined> = [];
+    const written = vi.mocked(fs.writeFile).mockImplementation((async (file: Parameters<typeof fs.writeFile>[0], data: Parameters<typeof fs.writeFile>[1], options?: { mode?: number }) => {
+      modes.push(options?.mode);
+      return actual.writeFile(file, data, options);
+    }) as typeof fs.writeFile);
+    try {
+      await checkpoints.save(record());
+      expect(modes).toContain(0o600);
+    } finally { written.mockRestore(); }
+  });
+
   it('save/load/clear 往返', async () => {
     const checkpoints = await store();
     await checkpoints.save(record());
