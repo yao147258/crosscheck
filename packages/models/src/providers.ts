@@ -22,6 +22,32 @@ interface BuiltinRequestBoundary {
 const builtinRequests = new WeakMap<object, BuiltinRequestBoundary>();
 const activeRequest = new AsyncLocalStorage<{ key: object; onStart: () => void }>();
 
+/**
+ * GLM 等兼容端点的 message 输出可能省略 output_text 的 annotations（OpenAI 必返回），
+ * 而 SDK 的 Responses 响应 schema 把它定义为必填，缺失会让整个响应被判为无效 JSON。
+ * 只补缺失字段；解析失败或非 Responses 响应原样透传。
+ */
+async function withResponsesCompat(response: Response): Promise<Response> {
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!response.ok || !contentType.includes('json')) return response;
+  const text = await response.text();
+  let body: unknown;
+  try { body = JSON.parse(text); } catch { return new Response(text, response); }
+  const output = (body as { output?: unknown }).output;
+  if ((body as { object?: unknown }).object !== 'response' || !Array.isArray(output)) return new Response(text, response);
+  let changed = false;
+  for (const item of output) {
+    if ((item as { type?: unknown })?.type !== 'message') continue;
+    for (const part of (item as { content?: unknown }).content as unknown[] ?? []) {
+      if ((part as { type?: unknown })?.type === 'output_text' && (part as { annotations?: unknown }).annotations === undefined) {
+        (part as { annotations: unknown[] }).annotations = [];
+        changed = true;
+      }
+    }
+  }
+  return new Response(changed ? JSON.stringify(body) : text, response);
+}
+
 /** 只识别内置适配器构造的实例，不从配置名推断注入模型。 */
 export function getBuiltinRequestBoundary(model: object) {
   return builtinRequests.get(model);
@@ -31,10 +57,11 @@ function builtinFactory(type: ProviderType, create: (settings: ProviderSettings)
   return settings => {
     // 同一个候选可被并行调用；每次生成拥有独立的 fetch 通知。
     const key = {};
-    const fetch: typeof globalThis.fetch = (input, init) => {
+    const fetch: typeof globalThis.fetch = async (input, init) => {
       const active = activeRequest.getStore();
       if (active?.key === key) active.onStart();
-      return (settings.fetch ?? globalThis.fetch)(input, init);
+      const response = await (settings.fetch ?? globalThis.fetch)(input, init);
+      return type === 'openai' ? withResponsesCompat(response) : response;
     };
     const model = create({ ...settings, fetch });
     builtinRequests.set(model, { type, run: (onStart, generate) => activeRequest.run({ key, onStart }, generate) });
