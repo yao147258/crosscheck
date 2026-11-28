@@ -3,12 +3,12 @@ import * as fs from 'node:fs/promises';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...original, lstat: vi.fn(original.lstat) };
+  return { ...original, lstat: vi.fn(original.lstat), opendir: vi.fn(original.opendir) };
 });
 import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createProjectReader } from '../src/index';
+import { createProjectReader, ProjectHostError } from '../src/index';
 
 let root: string;
 let outside: string;
@@ -53,6 +53,16 @@ describe('目录枚举', () => {
       expect(diagnostics.join('\n')).not.toContain('secret');
       expect(diagnostics.join('\n')).not.toContain(root);
     } finally { spy.mockImplementation(original.lstat); }
+  });
+  it('带 errno 码的宿主读取故障上抛 ProjectHostError，ENOTDIR 保持普通错误', async () => {
+    await mkdir(join(root, 'sub'));
+    const reader = createProjectReader(root);
+    vi.mocked(fs.opendir).mockRejectedValueOnce(Object.assign(new Error('拒绝访问'), { code: 'EACCES' }));
+    await expect(reader.list('sub')).rejects.toBeInstanceOf(ProjectHostError);
+    vi.mocked(fs.opendir).mockRejectedValueOnce(Object.assign(new Error('不是目录'), { code: 'ENOTDIR' }));
+    const error = await reader.list('sub').then(() => undefined, (e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(ProjectHostError);
   });
   it('传播取消而不当作缺失目录', async () => {
     const controller = new AbortController();

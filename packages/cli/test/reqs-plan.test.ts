@@ -20,6 +20,7 @@ afterEach(async () => {
   // 模块被 vi.mock(spy) 自动监听时 restoreAllMocks 不会清掉 lstat 的伪实现，需显式重置，避免泄漏到后续用例
   vi.mocked(fs.lstat).mockReset();
   vi.mocked(fs.mkdir).mockReset();
+  vi.mocked(fs.opendir).mockReset();
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 const finish = (input: unknown): ScriptStep => ({ toolCalls: [{ name: 'finish', input }] });
@@ -495,4 +496,17 @@ it('reqs 显式绝对路径不会被改写成项目内文件，直接按宿主�
   expect(out.join('\n')).toContain('路径');
   expect(model.doGenerateCalls).toHaveLength(0);
   expect(await artifacts.list('requirements')).toEqual([]);
+});
+
+it('需求文档目录宿主读取故障按宿主错误退出三，不调用模型', async () => {
+  const { root } = await project(['docs/']);
+  const original = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  vi.mocked(fs.opendir).mockImplementation(((path: Parameters<typeof fs.opendir>[0], options?: Parameters<typeof fs.opendir>[1]) =>
+    String(path).replaceAll('\\', '/').endsWith('/docs')
+      ? Promise.reject(Object.assign(new Error('宿主故障'), { code: 'EACCES' }))
+      : (original.opendir as typeof fs.opendir)(path, options)) as typeof fs.opendir);
+  const model = scriptedModel([finish([c1, c2])]);
+  const code = await cliMain(['reqs', '--module', 'M', '--project', root], { log: () => {}, dependencies: deps(model) });
+  expect(code).toBe(3);
+  expect(model.doGenerateCalls).toHaveLength(0);
 });

@@ -3,7 +3,7 @@ import { lstat, open, opendir } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
 import { ModuleCasesSchema, ModuleClausesSchema, NotesTextSchema, decodeNotesUtf8, parseNotesRequirementDocs, PROFILE_FILES, PROFILE_SCHEMAS, ProfileSchema, ProjectConfigSchema, type ImpactSnapshot } from '@crosscheck/core';
-import { createDiskDocLister, createProjectReader, expandRequirementDocs, isSafeProjectPath, parseDocEntry, type DocDirLister } from '@crosscheck/discovery';
+import { createDiskDocLister, createProjectReader, expandRequirementDocs, isSafeProjectPath, parseDocEntry, ProjectHostError, type DocDirLister } from '@crosscheck/discovery';
 import { ImpactHostError, ImpactInputError, openBaseline } from './git';
 export { ImpactHostError, ImpactInputError } from './git';
 
@@ -192,7 +192,7 @@ export async function loadImpactSnapshots(project: string, since: string, signal
       let files: string[];
       if (parseDocEntry(entry).directory) {
         try { files = await expandRequirementDocs([entry], lister, signal, { allowEmpty: true }); }
-        catch (e) { abort(); if (e instanceof ImpactHostError) throw e; diag(snap, 'restricted-input', '', '需求文档目录无法展开或超过上限'); continue; }
+        catch (e) { abort(); if (e instanceof ImpactHostError) throw e; if (e instanceof ProjectHostError) throw new ImpactHostError('需求文档目录读取失败'); diag(snap, 'restricted-input', '', '需求文档目录无法展开或超过上限'); continue; }
       } else files = [entry];
       for (const file of files) {
         if (!validPath(file)) {
