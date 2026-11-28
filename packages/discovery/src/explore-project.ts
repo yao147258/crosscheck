@@ -1,4 +1,4 @@
-import { runAgent, type RunAgentOptions } from '@crosscheck/agent';
+import { runAgent, type ModelMessage, type RunAgentCheckpoint, type RunAgentOptions } from '@crosscheck/agent';
 import type { BudgetTracker } from '@crosscheck/core';
 import { z } from 'zod';
 import { buildOverview } from './overview';
@@ -37,6 +37,9 @@ export interface ExploreProjectOptions {
   resilience?: RunAgentOptions<unknown>['resilience'];
   usageObserver?: RunAgentOptions<unknown>['usageObserver'];
   usageObservationScope?: RunAgentOptions<unknown>['usageObservationScope'];
+  /** 提供时替换内部构造的首条用户消息（检查点回放）。 */
+  resumeMessages?: ModelMessage[];
+  checkpoint?: RunAgentCheckpoint;
 }
 
 export type ExploreProjectResult =
@@ -65,7 +68,8 @@ export async function exploreProject(options: ExploreProjectOptions): Promise<Ex
     usageObserver: options.usageObserver, usageObservationScope: options.usageObservationScope,
     tools: createProjectTools({ projectRoot: options.projectRoot, files: options.files, budget, clean }),
     system: EXPLORE_SYSTEM,
-    messages: [{ role: 'user', content: JSON.stringify({
+    checkpoint: options.checkpoint,
+    messages: options.resumeMessages ?? [{ role: 'user', content: JSON.stringify({
       overview: buildOverview(options.files, clean),
       knownFacts,
       ...(options.facts.length > KNOWN_FACTS ? { knownFactsOmitted: options.facts.length - KNOWN_FACTS } : {}),

@@ -1,4 +1,4 @@
-import { runAgent, type RunAgentOptions } from '@crosscheck/agent';
+import { runAgent, type ModelMessage, type RunAgentCheckpoint, type RunAgentOptions } from '@crosscheck/agent';
 import { NotesTextSchema, type BudgetTracker } from '@crosscheck/core';
 import { z } from 'zod';
 import { buildOverview, readReadmeHead } from './overview';
@@ -38,6 +38,9 @@ export interface SynthesizeNotesOptions {
   resilience?: RunAgentOptions<unknown>['resilience'];
   usageObserver?: RunAgentOptions<unknown>['usageObserver'];
   usageObservationScope?: RunAgentOptions<unknown>['usageObservationScope'];
+  /** 提供时替换内部构造的首条用户消息（检查点回放）。 */
+  resumeMessages?: ModelMessage[];
+  checkpoint?: RunAgentCheckpoint;
 }
 
 export type SynthesizeNotesResult =
@@ -55,7 +58,8 @@ export async function synthesizeNotes(options: SynthesizeNotesOptions): Promise<
     usageObserver: options.usageObserver, usageObservationScope: options.usageObservationScope,
     tools: createProjectTools({ projectRoot: options.projectRoot, files: options.files, budget, clean }),
     system: NOTES_SYSTEM,
-    messages: [{ role: 'user', content: JSON.stringify({
+    checkpoint: options.checkpoint,
+    messages: options.resumeMessages ?? [{ role: 'user', content: JSON.stringify({
       overview: buildOverview(options.files, clean),
       ...(readme ? { readme } : {}),
       diagnostics: options.diagnostics.map((line) => clean(sanitize(line))),

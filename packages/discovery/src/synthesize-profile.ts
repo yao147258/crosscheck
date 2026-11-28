@@ -1,4 +1,4 @@
-import { runAgent, type RunAgentOptions } from '@crosscheck/agent';
+import { runAgent, type ModelMessage, type RunAgentCheckpoint, type RunAgentOptions } from '@crosscheck/agent';
 import { PROFILE_FILES, PROFILE_SCHEMAS, ProfileSchema, type BudgetTracker, type ProfileFile } from '@crosscheck/core';
 import { z } from 'zod';
 import { sanitizeContext, sanitizeMultiline } from './sanitize';
@@ -45,6 +45,8 @@ export interface SynthesizeProfileOptions {
   resilience?: RunAgentOptions<unknown>['resilience'];
   usageObserver?: RunAgentOptions<unknown>['usageObserver'];
   usageObservationScope?: RunAgentOptions<unknown>['usageObservationScope'];
+  /** 每个合成步骤的检查点；参数为该步骤待生成的画像文件名。budget 非空时该步骤用它代替 options.budget()。 */
+  checkpointForStep?: (files: ProfileFile[]) => Promise<{ resumeMessages?: ModelMessage[]; budget?: BudgetTracker; checkpoint: RunAgentCheckpoint } | undefined>;
 }
 
 export interface SynthesizeProfileResult {
@@ -94,16 +96,18 @@ export async function synthesizeProfile(options: SynthesizeProfileOptions): Prom
       continue;
     }
     const output = z.strictObject(Object.fromEntries(pending.map((file) => [file, PROFILE_SCHEMAS[file]]))) as z.ZodType<Record<string, unknown>>;
+    const stepCheckpoint = await options.checkpointForStep?.(pending);
     const result = await runAgent({
       stage: 'extract',
       models: options.models,
-      budget: options.budget(),
+      budget: stepCheckpoint?.budget ?? options.budget(),
       signal: options.signal,
       resilience: options.resilience,
       usageObserver: options.usageObserver, usageObservationScope: options.usageObservationScope,
       tools: [],
       system: SYNTHESIS_SYSTEM,
-      messages: [{
+      checkpoint: stepCheckpoint?.checkpoint,
+      messages: stepCheckpoint?.resumeMessages ?? [{
         role: 'user',
         content: JSON.stringify({ files: pending, hint: step.hint, facts: options.facts.filter((fact) => step.facts.includes(fact.kind)), notes: options.notes === undefined ? undefined : sanitizeMultiline(options.notes), context: sanitizeContext(options.cleanContext ? options.cleanContext(structuredClone(known)) : known) }),
       }],
