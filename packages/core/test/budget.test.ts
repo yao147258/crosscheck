@@ -76,6 +76,9 @@ describe('BudgetTracker.resume', () => {
   it('预扣达到上限时立即耗尽', () => {
     const tracker = BudgetTracker.resume({ steps: 4, tokens: 100, minutes: 5 }, { steps: 4, tokens: 100 });
     expect(tracker.exhausted()).toMatch(/步数预算耗尽/);
-    expect(tracker.overrun()).toMatch(/token 预算耗尽/);
+    // 恰好达上限不算 overrun（单次调用恰好用完预算的合法结果仍应被采信），立即耗尽由 exhausted() 判定
+    expect(tracker.overrun()).toBeNull();
+    const tokenOnly = BudgetTracker.resume({ steps: 10, tokens: 100, minutes: 5 }, { steps: 2, tokens: 100 });
+    expect(tokenOnly.exhausted()).toMatch(/token 预算耗尽/);
   });
 });

@@ -77,6 +77,8 @@ Expected: FAIL — `BudgetTracker.resume is not a function`
 ```
 
 > 注（Task 1 执行时确认的计划修正）：Step 1 的第二个测试要求 `overrun()` 在预扣恰好达上限时返回耗尽原因，因此本任务还需把 `overrun()` 的 token/时长检查从 `>` 改为 `>=`（与 `exhausted()` 的等值判定一致）。已随 Task 1 提交（e55a8b6）。
+>
+> 注（Task 11 收尾时再修正）：上述 `>=` 改动破坏了 runner 既有行为——`packages/runner/test/task9.test.ts`「共享token预算在executor合法finish恰好耗尽时不再review」要求恰好用完预算的合法 finish 仍被采信（`overrun()` 在 loop.ts 的轮末 `stop()` 中判定，`>=` 会把这类 finish 当作未执行丢弃）。Task 11 已把 `overrun()` 的 token 检查改回严格 `>`，预扣恰好达上限的立即耗尽改由 `exhausted()` 的等值判定承担（`budget.test.ts` 的 resume 测试同步修正）。
 
 - [ ] **Step 4: 运行确认通过**
 

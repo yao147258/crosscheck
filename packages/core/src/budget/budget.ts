@@ -41,14 +41,14 @@ export class BudgetTracker {
   }
 
   /**
-   * 单次调用结束后的超额检查：token 已用达到或超过上限，或已用时长超过上限（不检查步数，
-   * 步数只在每轮开始时用 exhausted() 检查）。风格与 exhausted() 一致，用于单次调用
-   * 一次性超出预算的场景（例如一轮就吃掉全部 token 预算），也与 resume() 预扣到
-   * 恰好达上限时的耗尽判定一致。
+   * 单次调用结束后的超额检查：token 已用超过上限，或已用时长超过上限（不检查步数，
+   * 步数只在每轮开始时用 exhausted() 检查）。token 用严格大于：恰好用完预算的单次
+   * 调用（如 executor 合法 finish 恰好耗尽）结果仍应被采信，耗尽判定由 exhausted()
+   * 的等值检查负责（含 resume() 预扣恰好达上限的场景）。
    */
   overrun(): string | null {
     const { tokens, minutes } = this.limits;
-    if (this.tokens >= tokens) return `token 预算耗尽（${this.tokens}/${tokens}）`;
+    if (this.tokens > tokens) return `token 预算耗尽（${this.tokens}/${tokens}）`;
     if (this.now() - this.startedAt > minutes * 60_000) return `时长预算耗尽（${minutes} 分钟）`;
     return this.parent?.overrun() ?? null;
   }
