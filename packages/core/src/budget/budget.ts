@@ -41,13 +41,14 @@ export class BudgetTracker {
   }
 
   /**
-   * 单次调用结束后的超额检查：token 已用超过上限，或已用时长超过上限（不检查步数，
+   * 单次调用结束后的超额检查：token 已用达到或超过上限，或已用时长超过上限（不检查步数，
    * 步数只在每轮开始时用 exhausted() 检查）。风格与 exhausted() 一致，用于单次调用
-   * 一次性超出预算的场景（例如一轮就吃掉全部 token 预算）。
+   * 一次性超出预算的场景（例如一轮就吃掉全部 token 预算），也与 resume() 预扣到
+   * 恰好达上限时的耗尽判定一致。
    */
   overrun(): string | null {
     const { tokens, minutes } = this.limits;
-    if (this.tokens > tokens) return `token 预算耗尽（${this.tokens}/${tokens}）`;
+    if (this.tokens >= tokens) return `token 预算耗尽（${this.tokens}/${tokens}）`;
     if (this.now() - this.startedAt > minutes * 60_000) return `时长预算耗尽（${minutes} 分钟）`;
     return this.parent?.overrun() ?? null;
   }
@@ -70,6 +71,14 @@ export class BudgetTracker {
       minutes: Math.min(cap.minutes ?? Infinity, (r.ms * share) / 60_000),
     };
     return new BudgetTracker(limits, this.now, this);
+  }
+
+  /** 从检查点恢复：预扣已消耗的 steps/tokens；时长从现在重新起算（时间不可转移）。 */
+  static resume(limits: BudgetLimits, snapshot: { steps: number; tokens: number }, now?: () => number, parent?: BudgetTracker): BudgetTracker {
+    const tracker = new BudgetTracker(limits, now, parent);
+    tracker.steps = Math.max(0, Math.floor(snapshot.steps));
+    tracker.tokens = Math.max(0, Math.floor(snapshot.tokens));
+    return tracker;
   }
 
   snapshot(): { steps: number; tokens: number; elapsedMs: number } {

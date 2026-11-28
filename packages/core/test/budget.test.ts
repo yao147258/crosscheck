@@ -63,3 +63,19 @@ describe('BudgetTracker', () => {
     expect(b.overrun()).toBe('时长预算耗尽（1 分钟）');
   });
 });
+
+describe('BudgetTracker.resume', () => {
+  it('预扣 steps/tokens，时长重新起算', () => {
+    const tracker = BudgetTracker.resume({ steps: 10, tokens: 1000, minutes: 5 }, { steps: 4, tokens: 600 });
+    expect(tracker.snapshot()).toMatchObject({ steps: 4, tokens: 600 });
+    expect(tracker.remaining()).toMatchObject({ steps: 6, tokens: 400 });
+    expect(tracker.remainingMs()).toBeLessThanOrEqual(5 * 60_000);
+    expect(tracker.exhausted()).toBeNull();
+  });
+
+  it('预扣达到上限时立即耗尽', () => {
+    const tracker = BudgetTracker.resume({ steps: 4, tokens: 100, minutes: 5 }, { steps: 4, tokens: 100 });
+    expect(tracker.exhausted()).toMatch(/步数预算耗尽/);
+    expect(tracker.overrun()).toMatch(/token 预算耗尽/);
+  });
+});
