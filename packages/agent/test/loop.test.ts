@@ -629,6 +629,26 @@ describe('runAgent', () => {
       const r = await runAgent(options);
       expect(r).toMatchObject({ status: 'blocked', reason: 'budget' });
     });
+
+    it('minutes 为 null 时不限时长：已用时长再大也不打断工具执行', async () => {
+      const slow = defineTool({
+        name: 'slow',
+        category: 'browser',
+        description: '执行一小段时间后完成；若收到中断信号则失败',
+        input: z.object({}),
+        execute: (_input, ctx) =>
+          new Promise<string>((resolve, reject) => {
+            ctx.signal.addEventListener('abort', () => reject(new Error('工具收到中断信号')), { once: true });
+            setTimeout(() => resolve('ok'), 50);
+          }),
+      });
+      // 已“用掉”100 分钟：旧实现会创建 timeout(Infinity)，被 Node 钳到 1ms 立即中止工具
+      const budget = new BudgetTracker({ steps: 10, tokens: 1_000_000, minutes: null }, () => 60_000 * 100);
+      const finish = { toolCalls: [{ name: 'finish', input: { answer: 'ok' } }] };
+      const { options } = opts([{ toolCalls: [{ name: 'slow', input: {} }] }, finish], { tools: [slow], budget });
+      const r = await runAgent(options);
+      expect(r).toMatchObject({ status: 'done' });
+    });
   });
 
   it('中断发生在本轮第一个工具执行期间时，第二个工具不会执行', async () => {

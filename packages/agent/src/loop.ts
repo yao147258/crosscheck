@@ -229,7 +229,11 @@ async function runAgentLoop<O>(opts: RunAgentOptions<O>, scope: UsageObservation
   };
   // 面向用户的执行提示，按阶段加前缀，便于区分并行的多个代理。
   const progress = (text: string) => reportProgress(`[${STAGE_LABELS[stage]}] ${text}`);
-  const boundedSignal = () => AbortSignal.any([abortSignal, AbortSignal.timeout(budget.remainingMs())]);
+  // 不限时时不得创建 AbortSignal.timeout：延迟会被钳到 1ms 立即中止。
+  const boundedSignal = () => {
+    const remainingMs = budget.remainingMs();
+    return Number.isFinite(remainingMs) ? AbortSignal.any([abortSignal, AbortSignal.timeout(remainingMs)]) : abortSignal;
+  };
   const stop = (bounded?: AbortSignal): { reason: 'interrupted' | 'budget'; detail: string } | undefined => {
     if (abortSignal.aborted) return { reason: 'interrupted', detail: '执行被中断' };
     const overrun = budget.overrun();
