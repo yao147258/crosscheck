@@ -315,6 +315,8 @@ Expected: FAIL —— 工具被 timeout 立即中止，结果非 done（`status`
   };
 ```
 
+> 修正：实测 AbortSignal.timeout(Infinity) 直接抛 RangeError（非钳到 1ms）；实现注释已按实测改写，setTimeout 钳位说法仍成立（Task 3）。
+
 `loop.ts:236` 的 `budget.remainingMs() === 0` 判断不动（`Infinity !== 0`）。
 
 - [ ] **Step 4: 运行测试确认通过 + 全包回归**

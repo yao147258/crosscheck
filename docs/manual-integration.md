@@ -101,9 +101,11 @@ pricing: {}
 ```yaml
 defaultEnvironment: local
 budget:
-  perCase: { steps: 30, tokens: 100000, minutes: 5 }
+  perCase: { steps: 30, tokens: 100000, minutes: 5 }  # minutes 可写 null 表示不限时
 requirementsDocs: []
 ```
+
+预算的 `minutes` 可显式写 `null` 表示不限时；省略时仍使用默认值（`perCase` 10 分钟、`discovery` 15 分钟）。不限时只去掉时长上限，步数与 token 预算仍然生效；但挂起后不返回的模型调用或工具将失去硬截止保护，可能永久阻塞当前阶段，请仅在可控环境使用。
 
 **需求文档登记：** `requirementsDocs` 可写文件，也可写以 `/` 结尾的目录（如 `docs/prd/`）。目录递归展开 `.md` 文件（不区分大小写），最多下探 8 层子目录，展开后合计最多 100 个文件；不支持 glob，显式文件不限扩展名。显式配置和人工确认笔记沿用原有安全规则，目录展开会跳过符号链接、凭证文件以及 `node_modules`、`.git`、`.crosscheck`。`config.yaml` 的 `requirementsDocs` 非空时始终优先；仅为空时，`reqs` 与 `impact` 才读取 `notes.md` 的“## 需求文档”小节（每行 ``- `路径` 说明``）。`reqs` 只使用已确认的笔记；`impact` 只读分析，不要求笔记已确认，也不使用下述宿主登记。笔记只影响画像生成和需求文档范围，不直接决定测什么；`init` 不会把笔记登记写回 `config.yaml`。
 

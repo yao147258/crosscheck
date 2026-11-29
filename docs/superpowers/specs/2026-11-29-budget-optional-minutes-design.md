@@ -51,14 +51,14 @@
 ### 3. 消费点
 
 - `runner/run-case.ts:161`：`setTimeout` 死线仅在 `Number.isFinite(budget.remainingMs())` 时创建。必须跳过——Node 的 `setTimeout` 对 `Infinity` / 超过 2^31-1 的延迟会立即触发，等于瞬间中断
-- `agent/loop.ts:232`：`boundedSignal` 仅在 `remainingMs()` 有限时叠加 `AbortSignal.timeout`，不限时直接用原 signal（`AbortSignal.timeout(Infinity)` 同样会立即触发）
+- `agent/loop.ts:232`：`boundedSignal` 仅在 `remainingMs()` 有限时叠加 `AbortSignal.timeout`，不限时直接用原 signal（`AbortSignal.timeout(Infinity)` 直接抛 RangeError（实测））
 - `agent/loop.ts:236`：`remainingMs() === 0` 判断不变（`Infinity !== 0`）
 - `discovery/project-tools.ts:31`：剩余比例检查中 `Infinity` 参与比较结果自然为"不停"，无需改动
 
 ### 4. 持久化与展示
 
 - `CaseBudgetSchema.limits`（`packages/core/src/schema/run.ts:30`）复用 `BudgetLimitsSchema`，自动接受 `null`；旧快照（数字）照常解析，新旧双向兼容。运行快照持久化并离线重验，此兼容是硬要求
-- `report/src/html.ts` 的预算展示：`minutes: null` 渲染为"不限"
+- 报告 HTML 只展示已消耗用量（steps/tokens/elapsedMs），不展示 `limits.minutes`，无需改动（实现计划阶段修正：原设计此条有误）
 - 检查点 `budgetSnapshot` 只含 steps/tokens/elapsedMs（`packages/core/src/store/checkpoint.ts:14`），不涉及 minutes，无需改动
 
 ### 5. 文档
