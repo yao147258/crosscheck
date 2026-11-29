@@ -82,3 +82,38 @@ describe('BudgetTracker.resume', () => {
     expect(tokenOnly.exhausted()).toMatch(/token 预算耗尽/);
   });
 });
+
+describe('BudgetTracker.minutes 为 null（不限时）', () => {
+  const unlimited = { steps: 2, tokens: 100, minutes: null };
+
+  it('时长再久也不触发 exhausted，步数预算仍然生效', () => {
+    let t = 0;
+    const b = new BudgetTracker(unlimited, () => t);
+    t = 365 * 24 * 60 * 60_000;
+    b.recordStep();
+    b.recordStep();
+    expect(b.exhausted()).toBe('步数预算耗尽（2/2）');
+  });
+
+  it('时长再久也不触发 overrun，token 预算仍然生效', () => {
+    let t = 0;
+    const b = new BudgetTracker(unlimited, () => t);
+    t = 365 * 24 * 60 * 60_000;
+    b.recordTokens(101);
+    expect(b.overrun()).toBe('token 预算耗尽（101/100）');
+  });
+
+  it('remainingMs 与 remaining().ms 为 Infinity', () => {
+    let t = 0;
+    const b = new BudgetTracker(unlimited, () => t);
+    t = 60_000;
+    expect(b.remainingMs()).toBe(Infinity);
+    expect(b.remaining()).toEqual({ steps: 2, tokens: 100, ms: Infinity });
+  });
+
+  it('resume 保持不限时', () => {
+    const tracker = BudgetTracker.resume({ steps: 10, tokens: 1000, minutes: null }, { steps: 4, tokens: 600 });
+    expect(tracker.remainingMs()).toBe(Infinity);
+    expect(tracker.exhausted()).toBeNull();
+  });
+});

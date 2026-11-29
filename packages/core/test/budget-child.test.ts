@@ -57,4 +57,27 @@ describe('BudgetTracker.child', () => {
     expect(() => setup().parent.child({}, 0)).toThrow(/比例/);
     expect(() => setup().parent.child({}, 1.5)).toThrow(/比例/);
   });
+
+  it('不限时父账本的子账本同样不限时', () => {
+    const parent = new BudgetTracker({ steps: 10, tokens: 1000, minutes: null }, () => 0);
+    const child = parent.child();
+    expect(child.remainingMs()).toBe(Infinity);
+    expect(child.exhausted()).toBeNull();
+  });
+
+  it('cap.minutes 有限时子账本仍受限', () => {
+    const clock = { t: 0 };
+    const parent = new BudgetTracker({ steps: 10, tokens: 1000, minutes: null }, () => clock.t);
+    const child = parent.child({ minutes: 1 });
+    clock.t = 60_000;
+    expect(child.exhausted()).toBe('时长预算耗尽（1 分钟）');
+    expect(parent.exhausted()).toBeNull();
+  });
+
+  it('cap.minutes 为 null 时视为未指定，沿用父账本推算', () => {
+    const parent = new BudgetTracker({ steps: 10, tokens: 1000, minutes: 10 }, () => 0);
+    const child = parent.child({ minutes: null });
+    expect(Number.isFinite(child.remainingMs())).toBe(true);
+    expect(child.remainingMs()).toBeLessThanOrEqual(5 * 60_000);
+  });
 });

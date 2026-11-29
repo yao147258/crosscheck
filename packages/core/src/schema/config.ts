@@ -26,7 +26,8 @@ const UserProviderSchema = ProviderConfigSchema.extend({
 export const BudgetLimitsSchema = z.object({
   steps: z.number().int().positive().default(60),
   tokens: z.number().int().positive().default(400000),
-  minutes: z.number().positive().default(10),
+  /** 显式 null 表示不限时；省略时仍取默认值 10。 */
+  minutes: z.number().positive().nullish().default(10),
 });
 export type BudgetLimits = z.infer<typeof BudgetLimitsSchema>;
 
@@ -34,7 +35,8 @@ export type BudgetLimits = z.infer<typeof BudgetLimitsSchema>;
 export const DiscoveryBudgetSchema = z.object({
   steps: z.number().int().positive().default(80),
   tokens: z.number().int().positive().default(600000),
-  minutes: z.number().positive().default(15),
+  /** 显式 null 表示不限时；省略时仍取默认值 15。 */
+  minutes: z.number().positive().nullish().default(15),
 });
 export type DiscoveryBudget = z.infer<typeof DiscoveryBudgetSchema>;
 

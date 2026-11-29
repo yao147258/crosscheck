@@ -1,6 +1,6 @@
 import type { BudgetLimits } from '../schema/config';
 
-/** 单个用例的步数 / token / 时长预算 */
+/** 单个用例的步数 / token / 时长预算；minutes 为 null 表示不限时，且内部不使用其他"无限"表示。 */
 export class BudgetTracker {
   private steps = 0;
   private tokens = 0;
@@ -30,13 +30,14 @@ export class BudgetTracker {
     const { steps, tokens, minutes } = this.limits;
     if (this.steps >= steps) return `步数预算耗尽（${this.steps}/${steps}）`;
     if (this.tokens >= tokens) return `token 预算耗尽（${this.tokens}/${tokens}）`;
-    if (this.now() - this.startedAt >= minutes * 60_000) return `时长预算耗尽（${minutes} 分钟）`;
+    if (minutes !== null && this.now() - this.startedAt >= minutes * 60_000) return `时长预算耗尽（${minutes} 分钟）`;
     return this.parent?.exhausted() ?? null;
   }
 
-  /** 剩余时长（毫秒），不会为负；取整避免 AbortSignal.timeout 等 API 要求整数而偶发崩溃 */
+  /** 剩余时长（毫秒），不会为负；不限时返回 Infinity。取整避免 AbortSignal.timeout 等 API 要求整数而偶发崩溃 */
   remainingMs(): number {
-    const own = Math.max(0, Math.round(this.limits.minutes * 60_000 - (this.now() - this.startedAt)));
+    const { minutes } = this.limits;
+    const own = minutes === null ? Infinity : Math.max(0, Math.round(minutes * 60_000 - (this.now() - this.startedAt)));
     return this.parent ? Math.min(own, this.parent.remainingMs()) : own;
   }
 
@@ -49,11 +50,11 @@ export class BudgetTracker {
   overrun(): string | null {
     const { tokens, minutes } = this.limits;
     if (this.tokens > tokens) return `token 预算耗尽（${this.tokens}/${tokens}）`;
-    if (this.now() - this.startedAt > minutes * 60_000) return `时长预算耗尽（${minutes} 分钟）`;
+    if (minutes !== null && this.now() - this.startedAt > minutes * 60_000) return `时长预算耗尽（${minutes} 分钟）`;
     return this.parent?.overrun() ?? null;
   }
 
-  /** 剩余步数、token、时长，均不为负；子账本同时受父账本约束。 */
+  /** 剩余步数、token、时长，均不为负；子账本同时受父账本约束。不限时时 ms 为 Infinity。 */
   remaining(): { steps: number; tokens: number; ms: number } {
     const own = { steps: Math.max(0, this.limits.steps - this.steps), tokens: Math.max(0, this.limits.tokens - this.tokens), ms: this.remainingMs() };
     if (!this.parent) return own;
@@ -61,19 +62,20 @@ export class BudgetTracker {
     return { steps: Math.min(own.steps, up.steps), tokens: Math.min(own.tokens, up.tokens), ms: own.ms };
   }
 
-  /** 派生子账本：上限取 cap 与剩余额度×share 的较小值，保证父代理留有收尾额度。 */
+  /** 派生子账本：上限取 cap 与剩余额度×share 的较小值，保证父代理留有收尾额度。父账本不限时且未指定 cap.minutes 时，子账本同样不限时。 */
   child(cap: Partial<BudgetLimits> = {}, share = 0.5): BudgetTracker {
     if (!(share > 0 && share <= 1)) throw new Error('子预算比例必须在 (0, 1] 内');
     const r = this.remaining();
+    const derived = cap.minutes ?? (r.ms === Infinity ? null : (r.ms * share) / 60_000);
     const limits: BudgetLimits = {
       steps: Math.max(1, Math.min(cap.steps ?? Infinity, Math.floor(r.steps * share))),
       tokens: Math.max(1, Math.min(cap.tokens ?? Infinity, Math.floor(r.tokens * share))),
-      minutes: Math.min(cap.minutes ?? Infinity, (r.ms * share) / 60_000),
+      minutes: derived !== null && Number.isFinite(derived) ? derived : null,
     };
     return new BudgetTracker(limits, this.now, this);
   }
 
-  /** 从检查点恢复：预扣已消耗的 steps/tokens；时长从现在重新起算（时间不可转移）。 */
+  /** 从检查点恢复：预扣已消耗的 steps/tokens；时长从现在重新起算（时间不可转移），null 保持不限时。 */
   static resume(limits: BudgetLimits, snapshot: { steps: number; tokens: number }, now?: () => number, parent?: BudgetTracker): BudgetTracker {
     const tracker = new BudgetTracker(limits, now, parent);
     tracker.steps = Math.max(0, Math.floor(snapshot.steps));
