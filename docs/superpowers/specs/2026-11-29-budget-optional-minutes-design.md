@@ -73,5 +73,5 @@
 - `packages/core/test/config-budget.test.ts`：`minutes: null` 解析为 null；省略仍为默认 10 / 15
 - `packages/agent/test/`：不限时 + 挂起工具不再被 timeout 打断（对比现有"时长预算即将耗尽判为 budget"测试）
 - `packages/runner/test/`：不限时不创建死线 timer（挂起工具只能靠外部 signal 中断）
-- `packages/report/test/`：`minutes: null` 的快照可解析、HTML 渲染"不限"
+- `packages/runner/test/`：`minutes: null` 的快照经 CaseResultSchema 落盘-重验回路可解析（报告 HTML 不展示 limits.minutes，无需渲染改动）
 - 旧快照回归：既有测试用例（数字 minutes）全部保持通过

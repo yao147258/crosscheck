@@ -79,5 +79,6 @@ describe('BudgetTracker.child', () => {
     const child = parent.child({ minutes: null });
     expect(Number.isFinite(child.remainingMs())).toBe(true);
     expect(child.remainingMs()).toBeLessThanOrEqual(5 * 60_000);
+    expect(child.remainingMs()).toBe(300_000);
   });
 });
