@@ -158,7 +158,9 @@ export async function executeCase(artifacts: ArtifactStore, run: RunStore, input
       return out;
     } catch (error) { fatal = error; throw error; }
   } }));
-  const timer = setTimeout(() => deadline.abort(), Math.ceil(budget.remainingMs()));
+  // 不限时不创建死线：setTimeout 对 Infinity/超过 2^31-1 的延迟会钳到 1ms 立即触发。
+  const remainingMs = budget.remainingMs();
+  const timer = Number.isFinite(remainingMs) ? setTimeout(() => deadline.abort(), Math.ceil(remainingMs)) : undefined;
   try {
     // 先建立本次 attempt 登记点，崩溃后下一次明确使用新 attempt。
     await artifacts.writeJson(`${prefix}/evidence/index.json`, []);

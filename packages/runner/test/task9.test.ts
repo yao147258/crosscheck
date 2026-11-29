@@ -390,6 +390,15 @@ describe('Task9恢复/证据/资源故障', () => {
     const r = await runSuite({ artifacts, modelOptions: { factories: { openai: () => model } }, transport: async (_url, init) => new Promise((_resolve, reject) => { const signal = init.signal!; const abort = () => { aborted = true; reject(new Error('已取消')); }; if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true }); }) });
     expect(aborted).toBe(true); expect(r.result?.status).toBe('BLOCKED'); expect(r.result?.cases[0]?.budget.exhausted).toBe(true); expect(model.doGenerateCalls).toHaveLength(0);
   });
+  it('minutes 为 null 时不设死线：挂起的 transport 只能被外部中断，不判预算耗尽', async () => {
+    const { artifacts } = await setup(); const config = await artifacts.loadProjectConfig(); config.budget.perCase.minutes = null; await artifacts.writeYaml('config.yaml', config);
+    const ac = new AbortController(); setTimeout(() => ac.abort(), 100);
+    const model = scriptedModel([]);
+    const r = await runSuite({ artifacts, signal: ac.signal, modelOptions: { factories: { openai: () => model } }, transport: async (_url, init) => new Promise((_resolve, reject) => { const signal = init.signal!; signal.addEventListener('abort', () => reject(new Error('已取消')), { once: true }); }) });
+    expect(r.exitCode).toBe(2); expect(r.interrupted).toBe(true); expect(r.result?.status).toBe('BLOCKED');
+    expect(r.result?.cases[0]?.budget.exhausted).toBe(false);
+    expect(model.doGenerateCalls).toHaveLength(0);
+  });
   it('批准operation的404漂移只记录约定和真实观察证据，仍保留业务FAIL', async () => {
     const { artifacts, approvals } = await setup();
     const catalog = { version: 1, operations: { value: { environment: 'local', method: 'GET', path: '/value', description: '批准的业务接口', knowledge: [], sources: [clause.source] } } };
