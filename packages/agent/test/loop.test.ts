@@ -642,7 +642,7 @@ describe('runAgent', () => {
             setTimeout(() => resolve('ok'), 50);
           }),
       });
-      // 已“用掉”100 分钟：旧实现会创建 timeout(Infinity)，被 Node 钳到 1ms 立即中止工具
+      // 已“用掉”100 分钟：旧实现会创建 timeout(Infinity)，直接构造抛 RangeError，工具收到中止信号后失败
       const budget = new BudgetTracker({ steps: 10, tokens: 1_000_000, minutes: null }, () => 60_000 * 100);
       const finish = { toolCalls: [{ name: 'finish', input: { answer: 'ok' } }] };
       const { options } = opts([{ toolCalls: [{ name: 'slow', input: {} }] }, finish], { tools: [slow], budget });

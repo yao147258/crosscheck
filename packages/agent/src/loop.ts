@@ -229,7 +229,7 @@ async function runAgentLoop<O>(opts: RunAgentOptions<O>, scope: UsageObservation
   };
   // 面向用户的执行提示，按阶段加前缀，便于区分并行的多个代理。
   const progress = (text: string) => reportProgress(`[${STAGE_LABELS[stage]}] ${text}`);
-  // 不限时时不得创建 AbortSignal.timeout：延迟会被钳到 1ms 立即中止。
+  // 不限时时不得创建 AbortSignal.timeout：Infinity 超出合法 delay 范围，直接构造会抛 RangeError。
   const boundedSignal = () => {
     const remainingMs = budget.remainingMs();
     return Number.isFinite(remainingMs) ? AbortSignal.any([abortSignal, AbortSignal.timeout(remainingMs)]) : abortSignal;
