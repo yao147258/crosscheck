@@ -393,11 +393,22 @@ describe('Task9恢复/证据/资源故障', () => {
   it('minutes 为 null 时不设死线：transport 只能观察到外部中断，死线不再先行中止', async () => {
     const { artifacts } = await setup(); const config = await artifacts.loadProjectConfig(); config.budget.perCase.minutes = null; await artifacts.writeYaml('config.yaml', config);
     const ac = new AbortController(); let externalFired = false, transportCalled = false, deadlineFiredFirst = false;
-    setTimeout(() => { externalFired = true; ac.abort(); }, 100);
+    setTimeout(() => { externalFired = true; ac.abort(); }, 250);
     const model = scriptedModel([]);
     const r = await runSuite({ artifacts, signal: ac.signal, modelOptions: { factories: { openai: () => model } }, transport: async (_url, init) => { transportCalled = true; return new Promise((_resolve, reject) => { const signal = init.signal!; const onCancel = () => { if (!externalFired) deadlineFiredFirst = true; reject(new Error('已取消')); }; if (signal.aborted) { onCancel(); return; } signal.addEventListener('abort', onCancel, { once: true }); }); } });
     expect(r.exitCode).toBe(2); expect(r.interrupted).toBe(true); expect(r.result?.status).toBe('BLOCKED');
     expect(transportCalled).toBe(true);
+    expect(deadlineFiredFirst).toBe(false);
+    expect(r.result?.cases[0]?.budget.exhausted).toBe(false);
+    expect(model.doGenerateCalls).toHaveLength(0);
+  });
+  it('minutes 超过 2^31-1 毫秒等价时长时不设死线：transport 只能观察到外部中断', async () => {
+    const { artifacts } = await setup(); const config = await artifacts.loadProjectConfig(); config.budget.perCase.minutes = 40000; await artifacts.writeYaml('config.yaml', config);
+    const ac = new AbortController(); let externalFired = false; let deadlineFiredFirst = false;
+    setTimeout(() => { externalFired = true; ac.abort(); }, 250);
+    const model = scriptedModel([]);
+    const r = await runSuite({ artifacts, signal: ac.signal, modelOptions: { factories: { openai: () => model } }, transport: async (_url, init) => new Promise((_resolve, reject) => { const signal = init.signal!; signal.addEventListener('abort', () => { if (!externalFired) deadlineFiredFirst = true; reject(new Error('已取消')); }, { once: true }); }) });
+    expect(r.exitCode).toBe(2); expect(r.interrupted).toBe(true); expect(r.result?.status).toBe('BLOCKED');
     expect(deadlineFiredFirst).toBe(false);
     expect(r.result?.cases[0]?.budget.exhausted).toBe(false);
     expect(model.doGenerateCalls).toHaveLength(0);

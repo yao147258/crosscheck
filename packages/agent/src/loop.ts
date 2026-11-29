@@ -229,10 +229,10 @@ async function runAgentLoop<O>(opts: RunAgentOptions<O>, scope: UsageObservation
   };
   // 面向用户的执行提示，按阶段加前缀，便于区分并行的多个代理。
   const progress = (text: string) => reportProgress(`[${STAGE_LABELS[stage]}] ${text}`);
-  // 不限时时不得创建 AbortSignal.timeout：Infinity 超出合法 delay 范围，直接构造会抛 RangeError。
+  // 有限但超过 2^31-1 毫秒的剩余时长同样跳过：AbortSignal.timeout 对超过 2^31-1 的延迟抛 RangeError，视为不可调度。
   const boundedSignal = () => {
     const remainingMs = budget.remainingMs();
-    return Number.isFinite(remainingMs) ? AbortSignal.any([abortSignal, AbortSignal.timeout(remainingMs)]) : abortSignal;
+    return Number.isFinite(remainingMs) && remainingMs <= 2_147_483_647 ? AbortSignal.any([abortSignal, AbortSignal.timeout(remainingMs)]) : abortSignal;
   };
   const stop = (bounded?: AbortSignal): { reason: 'interrupted' | 'budget'; detail: string } | undefined => {
     if (abortSignal.aborted) return { reason: 'interrupted', detail: '执行被中断' };

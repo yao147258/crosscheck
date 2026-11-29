@@ -642,8 +642,28 @@ describe('runAgent', () => {
             setTimeout(() => resolve('ok'), 50);
           }),
       });
-      // 已“用掉”100 分钟：旧实现会创建 timeout(Infinity)，直接构造抛 RangeError，工具收到中止信号后失败
+      // 已“用掉”100 分钟：旧实现会创建 timeout(Infinity)，直接构造抛 RangeError，runAgent 直接抛 RangeError 而非返回 done
       const budget = new BudgetTracker({ steps: 10, tokens: 1_000_000, minutes: null }, () => 60_000 * 100);
+      const finish = { toolCalls: [{ name: 'finish', input: { answer: 'ok' } }] };
+      const { options } = opts([{ toolCalls: [{ name: 'slow', input: {} }] }, finish], { tools: [slow], budget });
+      const r = await runAgent(options);
+      expect(r).toMatchObject({ status: 'done' });
+    });
+
+    it('剩余时长有限但超过 2^31-1 毫秒时不创建 timeout：已用很大时长也不打断工具执行', async () => {
+      // 2^31-1 毫秒 ≈ 35791 分钟：minutes 取 40000（有限但剩余必然超界），旧守卫（仅 isFinite）会构造 timeout 抛 RangeError
+      const slow = defineTool({
+        name: 'slow',
+        category: 'browser',
+        description: '执行一小段时间后完成；若收到中断信号则失败',
+        input: z.object({}),
+        execute: (_input, ctx) =>
+          new Promise<string>((resolve, reject) => {
+            ctx.signal.addEventListener('abort', () => reject(new Error('工具收到中断信号')), { once: true });
+            setTimeout(() => resolve('ok'), 50);
+          }),
+      });
+      const budget = new BudgetTracker({ steps: 10, tokens: 1_000_000, minutes: 40000 }, () => 0);
       const finish = { toolCalls: [{ name: 'finish', input: { answer: 'ok' } }] };
       const { options } = opts([{ toolCalls: [{ name: 'slow', input: {} }] }, finish], { tools: [slow], budget });
       const r = await runAgent(options);
