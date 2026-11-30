@@ -1,6 +1,6 @@
 import { Approvals, ArtifactStore, BudgetTracker, CheckpointStore, contentHash, decodeNotesUtf8, PROFILE_FILES, PROFILE_SCHEMAS, ProjectConfigSchema, readProfileFiles, type ProfileFile } from '@crosscheck/core';
 import { discover, EXPLORE_SYSTEM, exploreProject, openApiPlugin, projectFileFingerprints, SYNTHESIS_SYSTEM, synthesizeProfile, walkProject, type DiscoveryFact } from '@crosscheck/discovery';
-import { sanitizeContext } from '@crosscheck/discovery/sanitize';
+import { sanitizeProfileDraft } from '@crosscheck/discovery/sanitize';
 import { NOTES_FILE } from './notes-path';
 import { loadStageCheckpoint, stageCheckpointHooks } from './checkpoint';
 import type { CliArgs } from './args';
@@ -92,7 +92,7 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
     const synthStore = new CheckpointStore(artifacts);
     // 回放首条消息内嵌的事实与已确认画像：哈希与实际传给 synthesizeProfile 的同一份值，每次调用只算一次。
     const factsHash = contentHash(redactor.value([...scan.facts, ...explored]));
-    const existingHash = contentHash(sanitizeContext(redactor.value(existing)));
+    const existingHash = contentHash(sanitizeProfileDraft(existing, (s) => redactor.text(s)));
     // 每个合成步骤独立检查点；指纹与探索阶段共用同一份 filesHash，其余维度按本阶段输入计算。
     const synthFingerprint = () => ({
       files: filesHash, config: contentHash(config), notes: contentHash(notes ?? ''),
@@ -103,7 +103,7 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
     const result = await synthesizeProfile({
       facts: redactor.value([...scan.facts, ...explored]),
       notes: redactor.text(notes),
-      existing: sanitizeContext(redactor.value(existing)),
+      existing: sanitizeProfileDraft(existing, (s) => redactor.text(s)),
       cleanContext: (value) => redactor.value(value),
       models,
       onEnvironmentsMissing: ask ? () => ask({ candidates: extractUrlCandidates(notes, [...scan.facts, ...explored]) }) : undefined,
@@ -140,7 +140,7 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
           log(`已确认画像 ${contextName} 或其审核记录已改变，停止写入；请重试`); return 2;
         }
       }
-      const cleaned = redactor.value(value);
+      const cleaned = sanitizeProfileDraft(value, (s) => redactor.text(s));
       if (!PROFILE_SCHEMAS[name as ProfileFile].safeParse(cleaned).success) {
         log(`画像 ${name} 脱敏后格式不合法，未写入`); invalid = true; continue;
       }

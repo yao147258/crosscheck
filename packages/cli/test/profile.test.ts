@@ -174,15 +174,39 @@ it.each(['笔记修改', '笔记撤销', '画像修改', '画像撤销'] as cons
   expect(await artifacts.readBytes('system/auth.yaml')).toBeUndefined();
 });
 
-it('脱敏导致画像结构非法时不写非法文件', async () => {
+it('业务命名含敏感子串时保留画像条目', async () => {
   const { root, artifacts } = await project(true);
   const auth: ScriptStep = { toolCalls: [{ name: 'finish', input: { 'auth.yaml': { version: 1, actors: { token_user: { kind: 'anonymous' } } } } }] };
   const model = scriptedModel([EXPLORE, STEPS[0]!, auth, ...STEPS.slice(2)]);
   const logs: string[] = [];
+  expect(await cliMain(['profile', '--project', root], { log: (line) => logs.push(line), dependencies: deps(model) })).toBe(0);
+  expect(logs.join('\n')).not.toContain('脱敏后格式不合法');
+  const file = await readProfileFile(artifacts, 'auth.yaml');
+  if (!file.present || !file.ok) throw new Error('画像应合法');
+  expect(file.value).toEqual({ version: 1, actors: { token_user: { kind: 'anonymous' } } });
+});
+
+it('键名包含已知密钥时剔除该条目', async () => {
+  const { root, artifacts } = await project(true);
+  const auth: ScriptStep = { toolCalls: [{ name: 'finish', input: { 'auth.yaml': { version: 1, actors: { 'fixture-key': { kind: 'anonymous' }, guest: { kind: 'anonymous' } } } } }] };
+  const model = scriptedModel([EXPLORE, STEPS[0]!, auth, ...STEPS.slice(2)]);
+  expect(await cliMain(['profile', '--project', root], { log: () => {}, dependencies: deps(model) })).toBe(0);
+  const file = await readProfileFile(artifacts, 'auth.yaml');
+  if (!file.present || !file.ok) throw new Error('画像应合法');
+  expect(file.value).toEqual({ version: 1, actors: { guest: { kind: 'anonymous' } } });
+});
+
+it('脱敏导致画像结构非法时不写非法文件', async () => {
+  const { root, artifacts } = await project(true);
+  // fixture-key 是测试配置中的 API key；已知密钥替换后 reset 不再是合法名称。
+  // 注意不能把密钥放进 baseURL/healthcheck：裸字符串在合成步骤的原始输出校验阶段就会被
+  // 拒绝（HttpUrlSchema 对不可解析字符串直接抛错，见 core schema），走不到这里的清洗门禁。
+  const env: ScriptStep = { toolCalls: [{ name: 'finish', input: { 'environments.yaml': { version: 1, environments: { local: { baseURL: 'http://localhost:3000', healthcheck: 'http://localhost:3000/health', reset: 'fixture-key' } } } } }] };
+  const model = scriptedModel([EXPLORE, env, ...STEPS.slice(1)]);
+  const logs: string[] = [];
   expect(await cliMain(['profile', '--project', root], { log: (line) => logs.push(line), dependencies: deps(model) })).toBe(2);
-  expect(await artifacts.readBytes('system/auth.yaml')).toBeUndefined();
-  expect(logs.join('\n')).not.toContain('已生成 auth.yaml');
-  expect(logs.join('\n')).toContain('auth.yaml 脱敏后格式不合法');
+  expect(await artifacts.readBytes('system/environments.yaml')).toBeUndefined();
+  expect(logs.join('\n')).toContain('environments.yaml 脱敏后格式不合法');
 });
 
 it('生成 7 份画像草稿且不写确认记录；重跑时保留已确认文件的原字节和确认记录', async () => {
