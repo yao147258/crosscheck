@@ -444,7 +444,7 @@ describe('SessionStore', () => {
     expect(snapshot.entries.map(entry => entry.kind)).toEqual(['begin', 'end', 'begin', 'end', 'compact']);
   });
 
-  it('summary 超长按 64KiB 截断，损坏的 compact 记录判只读', async () => {
+  it('summary 超长按 64KiB 截断', async () => {
     await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '问' });
     await store.append(id, 1, { kind: 'end', begin: 1, status: 'success', output: '答', reply: '答' });
     await store.append(id, 2, { kind: 'compact', coversTo: 1, summary: '长'.repeat(80 * 1024) });

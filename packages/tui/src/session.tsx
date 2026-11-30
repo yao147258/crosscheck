@@ -228,7 +228,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       if (options.persistence && !readOnlyUsage && (!slash || !SESSION_CONTROLS.has(command ?? ''))) {
         try { saved = await options.persistence.begin(slash ? 'slash' : 'chat', text, controller.signal, line => progress(line, 'warning')); }
         catch (error) {
-          append('assistant', `会话开始保存失败，未执行操作：${errorMessage(error)}`);
+          append('assistant', `会话开始失败，未执行操作：${errorMessage(error)}`);
           return;
         }
       }

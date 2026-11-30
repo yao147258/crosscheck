@@ -561,7 +561,7 @@ it('输入达到候选窗口 80% 时先压缩再发送，压缩调用按 compact
   expect(events.find(event => event.purpose === 'request')).toMatchObject({ command: 'chat', role: 'planner', status: 'success' });
 });
 
-it('一次性调用不压缩：历史原样进入请求', async () => {
+it('未达阈值时一次性调用原样发送', async () => {
   const { root } = await createProject();
   await writeFile(path.join(root, 'user', '.crosscheck', 'config.yaml'), JSON.stringify({
     models: { extractor: 'mock:x', planner: 'mock:m[4k]', executor: 'mock:e', reviewer: 'mock:r' },
@@ -572,6 +572,25 @@ it('一次性调用不压缩：历史原样进入请求', async () => {
   await chatReply(root, history, '最新问题', { modelOptions: { env: {}, factories: { openai: () => chat } } }, new AbortController().signal);
   // 固定系统指令 + 12 条历史 + 本轮输入；无压缩摘要前置。
   expect(chat.doGenerateCalls[0]!.prompt).toHaveLength(14);
+});
+
+it('一次性路径触发压缩时，压缩提示词使用脱敏后的历史文本', async () => {
+  const { root } = await createProject();
+  const secret = 'ONESHOT_COMPACT_SECRET_731';
+  await writeFile(path.join(root, 'user', '.crosscheck', 'config.yaml'), JSON.stringify({
+    models: { extractor: 'mock:x', planner: 'mock:m[4k]', executor: 'mock:e', reviewer: 'mock:r' },
+    providers: { mock: { type: 'openai', baseURL: 'https://example.invalid/v1', apiKey: secret } },
+  }));
+  // 4k 窗口分段预算为负，4 条较旧消息逐条成段（4 次压缩调用）；脚本按序给出压缩响应与最终聊天回复。
+  const model = scriptedModel([...Array.from({ length: 4 }, () => ({ text: '压缩后的摘要' })), { text: '压缩后回答' }]);
+  // 密钥藏在较早的消息里：进入压缩提示词前必须与聊天消息同口径脱敏。
+  const history = Array.from({ length: 12 }, (_, i) => ({ role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant', content: i < 4 ? `消息${i}${secret}${'长'.repeat(800)}` : `消息${i}` }));
+  const reply = await chatReply(root, history, '最新问题', { modelOptions: { env: {}, factories: { openai: () => model } } }, new AbortController().signal);
+  expect(reply).toBe('压缩后回答');
+  const compactPrompt = JSON.stringify(model.doGenerateCalls[0]!.prompt);
+  expect(compactPrompt).toContain('消息0');
+  expect(compactPrompt).toContain('[REDACTED]');
+  expect(compactPrompt).not.toContain(secret);
 });
 
 it('单条输入本身超窗口时不触发压缩，明确报错', async () => {

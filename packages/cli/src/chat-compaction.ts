@@ -1,3 +1,4 @@
+import { APICallError } from 'ai';
 import { estimateTokens, outputTokenLimitForEstimate, SAFETY_MARGIN } from '@crosscheck/models';
 import { type ContextTurn } from './chat-context';
 
@@ -39,7 +40,11 @@ export async function compactContext(options: {
   const { summary, turns, window, summarize, signal } = options;
   const old = turns.slice(0, Math.max(0, turns.length - KEEP_RECENT_PAIRS * 2));
   if (!old.length) {
-    throw new Error('近期对话已占满上下文预算，无法通过压缩腾出空间；请 /clear 开始新会话，或调大模型引用的窗口（如 model[1M]）');
+    // 确定性失败按不可重试的 APICallError 抛出，避免备用模型与退避重试白付时间。
+    throw new APICallError({
+      message: '近期对话已占满上下文预算，无法通过压缩腾出空间；请 /clear 开始新会话，或调大模型引用的窗口（如 model[1M]）',
+      url: '', requestBodyValues: {}, isRetryable: false,
+    });
   }
   signal.throwIfAborted();
   const coversTo = old.at(-1)!.begin;

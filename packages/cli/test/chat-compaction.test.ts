@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { APICallError } from 'ai';
 import { compactContext, buildCompactionPrompt, COMPACTION_THRESHOLD, KEEP_RECENT_PAIRS, needsCompaction } from '../src/chat-compaction';
 import { wrapSnapshot, type ContextTurn } from '../src/chat-context';
 
@@ -58,10 +59,14 @@ it('历史过长时分段压缩并滚动前传', async () => {
 });
 
 it('近期轮次已占满时无法压缩，明确报错不静默截断', async () => {
-  await expect(compactContext({
+  const error = await compactContext({
     turns: turns(KEEP_RECENT_PAIRS), window: 1_000_000,
     summarize: async () => '不应调用', signal: new AbortController().signal,
-  })).rejects.toThrow('无法通过压缩腾出空间');
+  }).catch((value: unknown) => value);
+  // 确定性失败按不可重试的 APICallError 抛出，避免备用模型与退避重试白付时间。
+  expect(APICallError.isInstance(error)).toBe(true);
+  expect((error as APICallError).isRetryable).toBe(false);
+  expect((error as Error).message).toContain('无法通过压缩腾出空间');
 });
 
 it('取消信号中断压缩', async () => {

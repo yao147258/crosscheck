@@ -8,6 +8,7 @@ import { scriptedModel } from '../../agent/src/testing/scripted-model';
 import { createUsageObserver, projectUsageLocation, readUsage } from '../../models/src/usage-ledger';
 import { writeFile } from 'node:fs/promises';
 import { SessionStore } from '../../cli/src/session-store';
+import { FIXED_CHAT_SYSTEM } from '../../cli/src/chat-context';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { ReviewSession } from '../src/io/session';
@@ -836,7 +837,7 @@ it('损坏配置保留固定配置诊断与退出码，但忽略任意来源的�
   expect(JSON.stringify(snapshot)).not.toContain(secret);
   expect(JSON.stringify(snapshot)).not.toContain(fauxDiagnostic);
   await store.append(id()!, snapshot!.revision, { kind: 'begin', operation: 'slash', input: '/外部操作' });
-  send('/status'); await done(`会话开始保存失败，未执行操作：${fauxDiagnostic}`);
+  send('/status'); await done(`会话开始失败，未执行操作：${fauxDiagnostic}`);
   const conflicted = await store.load(id()!);
   expect(conflicted?.revision).toBe(snapshot!.revision + 1);
   expect(conflicted?.entries.at(-1)).toMatchObject({ kind: 'begin', input: '/外部操作' });
@@ -921,6 +922,67 @@ it('恢复替换 ID、界面、有效上下文和用量，不重放失败聊天�
   expect(prompt.slice(1, 3).map(message => message.content)).toEqual(original!.effective.turns.map(turn => [{ type: 'text', text: turn.content }]));
   expect(JSON.stringify(prompt)).not.toMatch(/失败问题|\/status/);
   expect((await readUsage({ project: root, home, sessionId: oldId })).total.calls).toBe(3);
+});
+
+it('交互会话触发压缩：finish 时序提交 compact 记录，恢复后沿用压缩后上下文', async () => {
+  const { root } = await createProject();
+  // 16k 窗口按十进制解析为 16000：第 1 轮承担历史体量，第 2–5 轮保持短内容，
+  // 第 6 轮长输入使请求估算越过 80% 触发线（12800）；压缩后请求与衔接、恢复轮
+  // 的估算都低于触发线且容纳在窗口内（预留输出与安全余量），全程不触发窗口硬性报错。
+  await writeFile(path.join(root, 'user', '.crosscheck', 'config.yaml'), JSON.stringify({
+    models: { extractor: 'mock:x', planner: 'mock:m[16k]', executor: 'mock:e', reviewer: 'mock:r' },
+    providers: { mock: { type: 'openai', baseURL: 'https://example.invalid/v1', apiKey: 'fixture-key' } },
+  }));
+  // 脚本按序：第 1–5 轮回复、第 6 轮压缩响应与回复、finish 后的衔接轮回复、恢复后的回复。
+  const model = scriptedModel([
+    { text: '回答1' }, { text: '回答2' }, { text: '回答3' }, { text: '回答4' }, { text: '回答5' },
+    { text: '压缩后的摘要' }, { text: '压缩后回答' }, { text: '衔接回答' }, { text: '恢复后回答' },
+  ]);
+  const { ui, id, store, send, done } = await persistedSession(root, model);
+  const sessionId = id()!;
+  send(`第一轮 ${'长'.repeat(790)}`); await done('回答1');
+  send('第二轮问题'); await done('回答2');
+  send('第三轮问题'); await done('回答3');
+  send('第四轮问题'); await done('回答4');
+  send('第五轮问题'); await done('回答5');
+  // 本轮尚未触发压缩：估算未达 16k 窗口的 80%。
+  expect(model.doGenerateCalls).toHaveLength(5);
+  send(`第六轮 ${'长'.repeat(11700)}`);
+  await done('压缩后回答');
+  // compact 记录在 finish 时序内持久化：先落 end 再落 compact，压缩边界覆盖第一轮。
+  const archived = await store.load(sessionId);
+  expect(archived?.entries.map(entry => entry.kind)).toEqual([
+    'begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end', 'begin', 'end', 'compact',
+  ]);
+  expect(archived?.entries.at(-1)).toMatchObject({ kind: 'compact', coversTo: 1, summary: '压缩后的摘要' });
+  expect(archived?.effective.summary).toBe('压缩后的摘要');
+  // 第 2–6 轮的消息对保留（每对 user/assistant 共用 begin），第一轮被覆盖。
+  expect(archived?.effective.turns.map(turn => turn.begin)).toEqual([3, 3, 5, 5, 7, 7, 9, 9, 11, 11]);
+  // 本轮请求已按压缩后上下文发送：摘要前置为消息级 system，被覆盖的第一轮不再出现。
+  const compactedCall = model.doGenerateCalls[6]!;
+  expect(compactedCall.prompt[0]).toMatchObject({ role: 'system', content: FIXED_CHAT_SYSTEM });
+  expect(compactedCall.prompt[1]).toMatchObject({ role: 'system', content: expect.stringContaining('压缩后的摘要') });
+  expect(JSON.stringify(compactedCall.prompt)).not.toContain('第一轮');
+  // finish 后宿主 state 已切换：衔接轮直接使用压缩后上下文（含刚提交的第六轮消息对）。
+  send('衔接轮问题'); await done('衔接回答');
+  const followUpCall = model.doGenerateCalls[7]!;
+  expect(followUpCall.prompt[1]).toMatchObject({ role: 'system', content: expect.stringContaining('压缩后的摘要') });
+  const followUpPrompt = JSON.stringify(followUpCall.prompt);
+  expect(followUpPrompt).not.toContain('第一轮');
+  expect(followUpPrompt).toContain('第六轮');
+  // /resume 从存档重放有效上下文：压缩摘要与未被覆盖的轮次恢复一致，恢复后下一轮请求使用压缩后上下文。
+  // 用 /clear 过渡：其清空提示不在旧会话存档中，可据此判断恢复已完成切换。
+  send('/clear'); await done('已清空对话历史');
+  send(`/resume ${sessionId}`);
+  // 恢复完成 = 清空提示消失且 busy 结束（setMessages 先于收尾，须同时满足才能继续输入）。
+  await waitFor(() => !frame(ui).includes('已清空对话历史') && !frame(ui).includes('Ctrl+C 中断'));
+  send('第七轮问题'); await done('恢复后回答');
+  const resumedCall = model.doGenerateCalls[8]!;
+  expect(resumedCall.prompt[0]).toMatchObject({ role: 'system', content: FIXED_CHAT_SYSTEM });
+  expect(resumedCall.prompt[1]).toMatchObject({ role: 'system', content: expect.stringContaining('压缩后的摘要') });
+  const resumedPrompt = JSON.stringify(resumedCall.prompt);
+  expect(resumedPrompt).not.toContain('第一轮');
+  expect(resumedPrompt).toContain('第五轮');
 });
 
 it('已知 provider 密钥在 URL 查询重新编码后仍不进入模型或存档', async () => {
@@ -1414,7 +1476,7 @@ it('可写会话的 /usage 开始记录写入失败时不会执行账本查询',
   const link = vi.mocked(fs.link).mockRejectedValueOnce(new Error('模拟会话写盘失败'));
   try {
     send('/usage --session');
-    await done('会话开始保存失败，未执行操作');
+    await done('会话开始失败，未执行操作');
     expect(frame(ui)).not.toContain('按模型分组');
     expect(await store.load(sessionId)).toBeNull();
   } finally { link.mockRestore(); }

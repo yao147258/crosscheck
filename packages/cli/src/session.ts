@@ -62,7 +62,9 @@ type SessionState = { currentId: string; project: string; revision?: number; rea
   /** 宿主持有的有效模型上下文：压缩摘要与按开始修订号标记的消息对。 */
   context: { summary?: string; turns: ContextTurn[] };
   /** 最近一次成功登记的 chat begin 修订号，commitChat 用它给消息对打标。 */
-  lastChatBegin?: number };
+  lastChatBegin?: number;
+  /** 挂起压缩：本轮压缩已成功但尚未持久化，等 finish 成功追加 end 记录后由宿主提交。 */
+  pendingCompaction?: { coversTo: number; summary: string } };
 
 function restoredMessages(snapshot: SessionSnapshot): ChatMessage[] {
   const messages: ChatMessage[] = [];
@@ -72,7 +74,7 @@ function restoredMessages(snapshot: SessionSnapshot): ChatMessage[] {
       messages.push({ role: 'user', content: entry.input });
       if (unfinished.has(entry.revision)) messages.push({ role: 'assistant', content: '操作未完成（未重放）' });
       // 压缩记录只影响有效上下文，不在界面历史中呈现。
-      } else if (entry.kind === 'end') messages.push({ role: 'assistant', content: entry.output });
+    } else if (entry.kind === 'end') messages.push({ role: 'assistant', content: entry.output });
   }
   if (snapshot.diagnostics.length) {
     messages.push({ role: 'assistant', content: `${snapshot.readonly ? '会话记录损坏，只读' : '会话诊断'}：${snapshot.diagnostics.join('；')}` });
@@ -117,8 +119,24 @@ function createPersistence(state: SessionState, store: SessionStore, deps: Comma
       state.revision = started.revision;
       if (operation === 'chat') state.lastChatBegin = started.revision;
       return { input, ...(homeSnapshot === undefined ? {} : { snapshot: homeSnapshot }), normalize, normalizeError, normalizeStoreError, finish: async (result) => {
+        // 挂起压缩在 finish 时序内一次性消费：end 写入失败时不提交压缩，避免陈旧挂起跨轮误提交。
+        const pending = state.pendingCompaction;
+        state.pendingCompaction = undefined;
         const ended = await store.append(currentId, started.revision, { kind: 'end', begin: started.revision, ...result }, warn);
         state.revision = ended.revision;
+        if (pending) {
+          try {
+            // 无论本轮成败都提交挂起压缩：压缩是上下文级维护，调用已付费，摘要内容与轮次成败无关。
+            // canFollow 要求 compact 跟在成功 end 之后；error/cancelled 轮的提交会失败并走下方告警路径。
+            const compacted = await store.append(currentId, ended.revision, { kind: 'compact', coversTo: pending.coversTo, summary: pending.summary }, warn);
+            state.revision = compacted.revision;
+            state.context = { summary: pending.summary, turns: state.context.turns.filter(turn => turn.begin > pending.coversTo) };
+          } catch (error) {
+            // 提交失败（如并发冲突）时告警并保持内存上下文不变：记忆与存档短暂漂移，
+            // 下一轮请求按未压缩上下文发送（自身窗口守卫兜底），靠 /resume 重放存档自愈。
+            warn?.(`压缩记录保存失败，本次上下文切换未持久化：${normalizeStoreError(error)}`);
+          }
+        }
       } };
     },
   };
@@ -174,7 +192,7 @@ function createDispatcher(deps: CommandDependencies, session?: SessionState, usa
         if (snapshot.revision === 0) return { kind: 'log', code: 3, lines: ['无法恢复：会话没有有效记录', ...snapshot.diagnostics] };
         return { kind: 'resume', messages: restoredMessages(snapshot), activate: () => {
           Object.assign(session, { currentId: snapshot.id, revision: snapshot.revision, readonly: snapshot.readonly,
-            context: { summary: snapshot.effective.summary ?? undefined, turns: snapshot.effective.turns }, lastChatBegin: undefined });
+            context: { summary: snapshot.effective.summary ?? undefined, turns: snapshot.effective.turns }, lastChatBegin: undefined, pendingCompaction: undefined });
         } };
       }
       const items = await store.list();
@@ -311,7 +329,7 @@ async function generateChatReply(
   project: string, context: SessionChatContext, text: string, snapshot: string | undefined,
   deps: CommandDependencies, signal: AbortSignal, normalizeInHost: boolean,
   configSnapshot?: UserModelConfig,
-  commitCompaction?: (coversTo: number, summary: string) => Promise<SessionChatContext>,
+  suspendCompaction?: (coversTo: number, summary: string) => void,
 ): Promise<string> {
   const artifacts = new ArtifactStore(project);
   reportProgress('读取模型配置');
@@ -359,12 +377,17 @@ async function generateChatReply(
   const observer = createCommandUsageObserver(project, 'chat', 'planner', config.pricing, deps, line => console.warn(line));
   const scope = deps.usageObservationScope ?? createUsageObservationScope();
   try {
-    // 输入估算达到候选窗口 80% 时先压缩再发送；一次性调用没有持久化提交，压缩仅在本次请求内生效。
+    // 输入估算达到候选窗口 80% 时先压缩再发送；持久化提交延迟到宿主 finish 时序，压缩结果仅在本次请求内先生效。
     let working = context;
     if (needsCompaction(estimateChatInput(FIXED_CHAT_SYSTEM, messages), parseModelRef(models[0]!.ref).contextWindow)) {
       try {
+        // 一次性路径没有宿主规范化边界：进入压缩提示词的摘要与对话先按聊天消息同口径脱敏。
+        const compactSource = normalizeInHost ? context : {
+          summary: context.summary === undefined ? undefined : redactor.displayText(context.summary),
+          turns: context.turns.map(turn => ({ ...turn, content: redactor.displayText(turn.content) })),
+        };
         const compacted = (await callWithFallback(models, async (_model, ref, candidate) => compactContext({
-          summary: context.summary, turns: context.turns, window: parseModelRef(ref).contextWindow,
+          summary: compactSource.summary, turns: compactSource.turns, window: parseModelRef(ref).contextWindow,
           summarize: (prompt, compactSignal) => summarizeWith(candidate, prompt, compactSignal, { ref, observer, scope, signal }),
           signal,
         }), { ...deps.resilience, signal, ...(normalizeInHost && {
@@ -374,10 +397,10 @@ async function generateChatReply(
             retrySignal?.throwIfAborted();
           },
         }) })).value;
-        // 独占提交压缩记录并切换宿主上下文；失败即无压缩（调用方抛版本冲突）。一次性调用仅在内存中过滤被覆盖轮次。
-        working = commitCompaction
-          ? await commitCompaction(compacted.coversTo, compacted.summary)
-          : { summary: compacted.summary, turns: context.turns.filter(turn => turn.begin > compacted.coversTo) };
+        // 不立即持久化：把挂起压缩交给宿主，本轮请求按压缩后上下文重建并立即发送；
+        // compact 记录由宿主在 finish 成功追加 end 记录后提交。一次性调用仅在内存中过滤被覆盖轮次。
+        working = { summary: compacted.summary, turns: context.turns.filter(turn => turn.begin > compacted.coversTo) };
+        suspendCompaction?.(compacted.coversTo, compacted.summary);
         reportProgress('上下文已压缩，重建请求');
       } catch (error) {
         // 取消必须原样传播；其他压缩失败不改上下文，仅提示后按原上下文继续（聊天调用自身的窗口守卫兜底）。
@@ -441,12 +464,10 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
       { role: 'user', content: wrapSnapshot(input, snapshot), begin },
       { role: 'assistant', content: reply, begin }] };
   };
-  // 压缩记录独占提交后切换有效上下文；提交点即生效点，记录失败时上下文保持不变。
-  const commitCompaction = async (coversTo: number, summary: string): Promise<SessionChatContext> => {
-    const ended = await store.append(state.currentId, state.revision ?? 0, { kind: 'compact', coversTo, summary }, line => console.warn(line));
-    state.revision = ended.revision;
-    state.context = { summary, turns: state.context.turns.filter(turn => turn.begin > coversTo) };
-    return state.context;
+  // 压缩成功时仅登记挂起压缩；compact 记录与上下文切换延迟到 persistence.finish 成功归档后提交。
+  const suspendCompaction = (coversTo: number, summary: string) => {
+    // TUI 保证同时只有一个操作活动，单字段挂起安全。
+    state.pendingCompaction = { coversTo, summary };
   };
   return withInterrupt(signal, async (sig) => runSession({
     info: await loadSessionInfo(deps.userConfigHome),
@@ -456,7 +477,7 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
     runSlashCommand: createDispatcher(deps, state, usage, store),
     persistence: createPersistence(state, store, deps, chatConfigs),
     commitChat,
-    resetSession: () => { Object.assign(state, { currentId: randomUUID(), revision: 0, readonly: false, context: { turns: [] }, lastChatBegin: undefined }); },
+    resetSession: () => { Object.assign(state, { currentId: randomUUID(), revision: 0, readonly: false, context: { turns: [] }, lastChatBegin: undefined, pendingCompaction: undefined }); },
     loadSessionUsage: async () => {
       const id = state.currentId;
       const report = await usage.read(id);
@@ -487,7 +508,7 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
       try {
         if (configSnapshot && 'error' in configSnapshot) throw configSnapshot.error;
         return await withProgress(onProgress, () => generateChatReply(state.project, state.context, text, snapshot,
-          { ...chatDeps, usageObservationScope: scope }, operationSignal, true, configSnapshot?.config, commitCompaction));
+          { ...chatDeps, usageObservationScope: scope }, operationSignal, true, configSnapshot?.config, suspendCompaction));
       } finally { if (!scope) await markMissing(); }
     },
     // SGR 鼠标上报：会话界面据此响应滚轮翻看历史。
