@@ -1,6 +1,6 @@
 import { Approvals, ArtifactStore, BudgetTracker, CheckpointStore, contentHash, decodeNotesUtf8, PROFILE_FILES, PROFILE_SCHEMAS, ProjectConfigSchema, readProfileFiles, type ProfileFile } from '@crosscheck/core';
-import { discover, EXPLORE_SYSTEM, exploreProject, openApiPlugin, projectFileFingerprints, staticScanPlugin, SYNTHESIS_SYSTEM, synthesizeProfile, walkProject, type DiscoveryFact } from '@crosscheck/discovery';
-import { sanitizeContext } from '@crosscheck/discovery/sanitize';
+import { discover, EXPLORE_SYSTEM, exploreProject, openApiPlugin, projectFileFingerprints, SYNTHESIS_SYSTEM, synthesizeProfile, walkProject, type DiscoveryFact } from '@crosscheck/discovery';
+import { sanitizeProfileDraft } from '@crosscheck/discovery/sanitize';
 import { NOTES_FILE } from './notes-path';
 import { loadStageCheckpoint, stageCheckpointHooks } from './checkpoint';
 import type { CliArgs } from './args';
@@ -11,6 +11,14 @@ export const DEFAULT_OPENAPI_FILES = [
   'openapi.yaml', 'openapi.yml', 'openapi.json', 'swagger.yaml', 'swagger.yml', 'swagger.json',
   'docs/openapi.yaml', 'docs/openapi.json', 'api/openapi.yaml',
 ];
+
+/** 从笔记与事实中提取候选 baseURL，作为询问表单的快捷项；数量上限 8。 */
+function extractUrlCandidates(notes: string | undefined, facts: DiscoveryFact[]): string[] {
+  const urls = new Set<string>();
+  for (const match of notes?.matchAll(/https?:\/\/[^\s'"<>）】，。]+/g) ?? []) urls.add(match[0].replace(/[.,;:]+$/, ''));
+  for (const fact of facts) if (fact.kind === 'port') urls.add(`http://localhost:${fact.port}`);
+  return [...urls].slice(0, 8);
+}
 
 export async function profileCommand(args: CliArgs, log: (s: string) => void, deps: CommandDependencies = {}, signal?: AbortSignal): Promise<number> {
   const usageObservationScope = deps.usageObservationScope ?? createUsageObservationScope();
@@ -35,7 +43,7 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
     const context = await loadModelContext(artifacts, deps);
     const { config, redactor } = context;
     const usage = { usageObserver: createCommandUsageObserver(args.project, 'profile', 'extractor', config.pricing, deps, log), usageObservationScope };
-    const scan = await discover({ projectRoot: args.project, plugins: [staticScanPlugin, openApiPlugin(args.openapi ?? DEFAULT_OPENAPI_FILES)], signal: sig });
+    const scan = await discover({ projectRoot: args.project, plugins: [openApiPlugin(args.openapi ?? DEFAULT_OPENAPI_FILES)], signal: sig });
     log(`发现事实 ${scan.facts.length} 条`);
     for (const d of scan.diagnostics) log(redactor.text(`诊断 [${d.plugin}]${d.file ? ` ${d.file}` : ''}：${d.message}`));
 
@@ -78,25 +86,27 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
         log(`模型探索新增事实 ${outcome.facts.length} 条`);
         explored.push(...outcome.facts);
       } else {
-        log(redactor.text(`模型探索未完成（${outcome.reason}）：${outcome.detail}；仅使用静态扫描事实`));
+        log(redactor.text(`模型探索未完成（${outcome.reason}）：${outcome.detail}；仅使用插件扫描事实`));
       }
     }
     const synthStore = new CheckpointStore(artifacts);
     // 回放首条消息内嵌的事实与已确认画像：哈希与实际传给 synthesizeProfile 的同一份值，每次调用只算一次。
     const factsHash = contentHash(redactor.value([...scan.facts, ...explored]));
-    const existingHash = contentHash(sanitizeContext(redactor.value(existing)));
+    const existingHash = contentHash(sanitizeProfileDraft(existing, (s) => redactor.text(s)));
     // 每个合成步骤独立检查点；指纹与探索阶段共用同一份 filesHash，其余维度按本阶段输入计算。
     const synthFingerprint = () => ({
       files: filesHash, config: contentHash(config), notes: contentHash(notes ?? ''),
       models: contentHash(models.map((c) => c.ref)), system: contentHash(SYNTHESIS_SYSTEM),
       facts: factsHash, existing: existingHash,
     });
+    const ask = deps.init?.ask;
     const result = await synthesizeProfile({
       facts: redactor.value([...scan.facts, ...explored]),
       notes: redactor.text(notes),
-      existing: sanitizeContext(redactor.value(existing)),
+      existing: sanitizeProfileDraft(existing, (s) => redactor.text(s)),
       cleanContext: (value) => redactor.value(value),
       models,
+      onEnvironmentsMissing: ask ? () => ask({ candidates: extractUrlCandidates(notes, [...scan.facts, ...explored]) }) : undefined,
       budget: () => new BudgetTracker(config.budget.perCase),
       checkpointForStep: async (files) => {
         const step = { store: synthStore, stage: 'extract', log, id: `profile-synthesize:${files.join('+')}`, fingerprint: synthFingerprint };
@@ -130,7 +140,7 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
           log(`已确认画像 ${contextName} 或其审核记录已改变，停止写入；请重试`); return 2;
         }
       }
-      const cleaned = redactor.value(value);
+      const cleaned = sanitizeProfileDraft(value, (s) => redactor.text(s));
       if (!PROFILE_SCHEMAS[name as ProfileFile].safeParse(cleaned).success) {
         log(`画像 ${name} 脱敏后格式不合法，未写入`); invalid = true; continue;
       }

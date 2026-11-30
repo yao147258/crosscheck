@@ -30,7 +30,6 @@ export function factKey(fact: DiscoveryFact | Finding): string {
     case 'port': return `port ${fact.port}`;
     case 'environment-variable': return `env ${fact.name}`;
     case 'page': return `page ${fact.path}`;
-    case 'project': return `project ${fact.ecosystem} ${fact.name}`;
   }
 }
 
@@ -55,7 +54,7 @@ function toFact(finding: Finding, source: DiscoverySource): DiscoveryFact {
   }
 }
 
-/** 宿主重读文件逐条核验模型发现；返回新增的核验通过事实（静态事实同键优先）与丢弃诊断。 */
+/** 宿主重读文件逐条核验模型发现；返回新增的核验通过事实（扫描事实同键优先）与丢弃诊断。 */
 export async function verifyFindings(options: {
   projectRoot: string;
   files: readonly FileEntry[];

@@ -30,6 +30,44 @@ const STEPS = [finish(['environments.yaml']), finish(['auth.yaml']), finish(['ap
 
 const EXPLORE: ScriptStep = { toolCalls: [{ name: 'finish', input: { findings: [] } }] };
 
+const EMPTY_ENV: ScriptStep = { toolCalls: [{ name: 'finish', input: { 'environments.yaml': { version: 1, environments: {} } } } ] };
+const USER_ENV: ScriptStep = { toolCalls: [{ name: 'finish', input: { 'environments.yaml': { version: 1, environments: { localhost: { baseURL: 'http://localhost:8080', healthcheck: 'http://localhost:8080', reset: null } } } } } ] };
+const GUARDRAILS_BLOCKED: ScriptStep = { toolCalls: [{ name: 'report_blocked', input: { reason: 'environments 为空，无法生成 allowedHosts' } } ] };
+
+it('environments 为空时询问用户并按答案继续生成', async () => {
+  const { root, artifacts } = await project(true);
+  const model = scriptedModel([EXPLORE, EMPTY_ENV, USER_ENV, ...STEPS.slice(1)]);
+  const asks: Array<{ candidates: string[] }> = [];
+  const code = await cliMain(['profile', '--project', root], { log: () => {}, dependencies: { ...deps(model), init: { ask: async (request) => { asks.push(request); return [{ name: 'localhost', baseURL: 'http://localhost:8080' }]; } } } });
+  expect(code).toBe(0);
+  expect(asks).toHaveLength(1);
+  expect(Array.isArray(asks[0]!.candidates)).toBe(true);
+  // 第 3 次调用是重跑：消息包含用户数据块
+  expect(JSON.stringify(model.doGenerateCalls[2]!.prompt)).toContain('userProvided');
+  const file = await readProfileFile(artifacts, 'environments.yaml');
+  if (!file.present || !file.ok) throw new Error('画像无效');
+  expect(file.value).toEqual({ version: 1, environments: { localhost: { baseURL: 'http://localhost:8080', healthcheck: 'http://localhost:8080', reset: null } } });
+});
+
+it('用户跳过询问时按现状继续并报告 guardrails 失败', async () => {
+  const { root } = await project(true);
+  const model = scriptedModel([EXPLORE, EMPTY_ENV, GUARDRAILS_BLOCKED, ...STEPS.slice(1, 4)]);
+  const logs: string[] = [];
+  let asked = 0;
+  const code = await cliMain(['profile', '--project', root], { log: (line) => logs.push(line), dependencies: { ...deps(model), init: { ask: async () => { asked++; return undefined; } } } });
+  expect(asked).toBe(1);
+  expect(code).toBe(2);
+  expect(logs.join('\n')).toContain('生成失败 guardrails.yaml');
+});
+
+it('environments 非空时不询问', async () => {
+  const { root } = await project(true);
+  const model = scriptedModel([EXPLORE, ...STEPS]);
+  let asked = 0;
+  expect(await cliMain(['profile', '--project', root], { log: () => {}, dependencies: { ...deps(model), init: { ask: async () => { asked++; return undefined; } } } })).toBe(0);
+  expect(asked).toBe(0);
+});
+
 async function project(withConfig: boolean) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cli-init-')); roots.push(root);
   const artifacts = new ArtifactStore(root);
@@ -136,15 +174,39 @@ it.each(['笔记修改', '笔记撤销', '画像修改', '画像撤销'] as cons
   expect(await artifacts.readBytes('system/auth.yaml')).toBeUndefined();
 });
 
-it('脱敏导致画像结构非法时不写非法文件', async () => {
+it('业务命名含敏感子串时保留画像条目', async () => {
   const { root, artifacts } = await project(true);
   const auth: ScriptStep = { toolCalls: [{ name: 'finish', input: { 'auth.yaml': { version: 1, actors: { token_user: { kind: 'anonymous' } } } } }] };
   const model = scriptedModel([EXPLORE, STEPS[0]!, auth, ...STEPS.slice(2)]);
   const logs: string[] = [];
+  expect(await cliMain(['profile', '--project', root], { log: (line) => logs.push(line), dependencies: deps(model) })).toBe(0);
+  expect(logs.join('\n')).not.toContain('脱敏后格式不合法');
+  const file = await readProfileFile(artifacts, 'auth.yaml');
+  if (!file.present || !file.ok) throw new Error('画像应合法');
+  expect(file.value).toEqual({ version: 1, actors: { token_user: { kind: 'anonymous' } } });
+});
+
+it('键名包含已知密钥时剔除该条目', async () => {
+  const { root, artifacts } = await project(true);
+  const auth: ScriptStep = { toolCalls: [{ name: 'finish', input: { 'auth.yaml': { version: 1, actors: { 'fixture-key': { kind: 'anonymous' }, guest: { kind: 'anonymous' } } } } }] };
+  const model = scriptedModel([EXPLORE, STEPS[0]!, auth, ...STEPS.slice(2)]);
+  expect(await cliMain(['profile', '--project', root], { log: () => {}, dependencies: deps(model) })).toBe(0);
+  const file = await readProfileFile(artifacts, 'auth.yaml');
+  if (!file.present || !file.ok) throw new Error('画像应合法');
+  expect(file.value).toEqual({ version: 1, actors: { guest: { kind: 'anonymous' } } });
+});
+
+it('脱敏导致画像结构非法时不写非法文件', async () => {
+  const { root, artifacts } = await project(true);
+  // fixture-key 是测试配置中的 API key；已知密钥替换后 reset 不再是合法名称。
+  // 密钥放进 baseURL/healthcheck 也走得到这里的清洗门禁：脱敏为 [REDACTED] 后
+  // HttpUrlSchema 在 safeParse 内安全失败（见 core schema），不崩溃，只按非法文件拒绝。
+  const env: ScriptStep = { toolCalls: [{ name: 'finish', input: { 'environments.yaml': { version: 1, environments: { local: { baseURL: 'http://localhost:3000', healthcheck: 'http://localhost:3000/health', reset: 'fixture-key' } } } } }] };
+  const model = scriptedModel([EXPLORE, env, ...STEPS.slice(1)]);
+  const logs: string[] = [];
   expect(await cliMain(['profile', '--project', root], { log: (line) => logs.push(line), dependencies: deps(model) })).toBe(2);
-  expect(await artifacts.readBytes('system/auth.yaml')).toBeUndefined();
-  expect(logs.join('\n')).not.toContain('已生成 auth.yaml');
-  expect(logs.join('\n')).toContain('auth.yaml 脱敏后格式不合法');
+  expect(await artifacts.readBytes('system/environments.yaml')).toBeUndefined();
+  expect(logs.join('\n')).toContain('environments.yaml 脱敏后格式不合法');
 });
 
 it('生成 7 份画像草稿且不写确认记录；重跑时保留已确认文件的原字节和确认记录', async () => {
@@ -344,7 +406,7 @@ it('真实草稿写入失败即使信号同时取消也退出 3，保留已写�
   expect(await artifacts.readBytes('approvals.json')).toBeDefined();
 });
 
-it('探索代理发现静态扫描遗漏的接口，核验后写入接口画像', async () => {
+it('探索代理发现插件扫描遗漏的接口，核验后写入接口画像', async () => {
   const { root, artifacts } = await project(true);
   await mkdir(path.join(root, 'server'));
   await writeFile(path.join(root, 'server/app.ts'), "const app = express();\napp.get('/health', handler);\n");
@@ -359,11 +421,11 @@ it('探索代理发现静态扫描遗漏的接口，核验后写入接口画像'
   expect(catalog).toMatchObject({ ok: true, value: { operations: { health: { path: '/health' } } } });
 });
 
-it('探索代理失败时降级为只用静态事实', async () => {
+it('探索代理失败时降级为只用插件扫描事实', async () => {
   const { root } = await project(true);
   const bad: ScriptStep = { text: '不调用工具' };
   const model = scriptedModel([bad, bad, bad, ...STEPS]);
   const logs: string[] = [];
   expect(await cliMain(['profile', '--project', root], { log: (line) => logs.push(line), dependencies: deps(model) })).toBe(0);
-  expect(logs.join('\n')).toContain('仅使用静态扫描事实');
+  expect(logs.join('\n')).toContain('仅使用插件扫描事实');
 });

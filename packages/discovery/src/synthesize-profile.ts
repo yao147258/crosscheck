@@ -1,5 +1,5 @@
 import { runAgent, type ModelMessage, type RunAgentCheckpoint, type RunAgentOptions } from '@crosscheck/agent';
-import { PROFILE_FILES, PROFILE_SCHEMAS, ProfileSchema, type BudgetTracker, type ProfileFile } from '@crosscheck/core';
+import { PROFILE_FILES, PROFILE_SCHEMAS, ProfileSchema, type BudgetTracker, type ProfileFile, type UserEnvironmentInput } from '@crosscheck/core';
 import { z } from 'zod';
 import { sanitizeContext, sanitizeMultiline } from './sanitize';
 import type { DiscoveryFact, DiscoverySource } from './types';
@@ -11,7 +11,7 @@ interface SynthesisStep {
 }
 
 export const SYNTHESIS_STEPS: SynthesisStep[] = [
-  { files: ['environments.yaml'], facts: ['project', 'command', 'port', 'environment-variable'], hint: '根据启动命令和端口推断本地环境：baseURL、healthcheck、start/stop 命令；reset 不确定时写 null。' },
+  { files: ['environments.yaml'], facts: ['command', 'port', 'environment-variable'], hint: '根据启动命令和端口推断本地环境：baseURL、healthcheck、start/stop 命令；无法确定专门健康检查端点时，healthcheck 直接写 baseURL；reset 不确定时写 null。' },
   { files: ['auth.yaml'], facts: ['environment-variable', 'api'], hint: '登记访问被测系统的角色。无法确定登录方式时只登记一个 anonymous 角色；账号与令牌只能写环境变量名。' },
   { files: ['api-catalog.yaml', 'pages.yaml'], facts: ['api', 'page'], hint: '把发现的接口登记为操作、页面登记为页面，sources 必须引用事实中的来源；无法得知页面时写空集合。' },
   { files: ['data-model.yaml', 'fixtures.yaml'], facts: ['command', 'environment-variable'], hint: '只有能确定只读查询时才登记 queries；夹具只登记事实中出现的重置或造数命令，不确定时写空集合。' },
@@ -45,6 +45,8 @@ export interface SynthesizeProfileOptions {
   resilience?: RunAgentOptions<unknown>['resilience'];
   usageObserver?: RunAgentOptions<unknown>['usageObserver'];
   usageObservationScope?: RunAgentOptions<unknown>['usageObservationScope'];
+  /** environments 步骤产出空集合或失败时询问宿主；返回用户补充的环境信息则重跑该步骤，undefined 时维持现状。 */
+  onEnvironmentsMissing?: () => Promise<UserEnvironmentInput[] | undefined>;
   /** 每个合成步骤的检查点；参数为该步骤待生成的画像文件名。budget 非空时该步骤用它代替 options.budget()。 */
   checkpointForStep?: (files: ProfileFile[]) => Promise<{ resumeMessages?: ModelMessage[]; budget?: BudgetTracker; checkpoint: RunAgentCheckpoint } | undefined>;
 }
@@ -97,23 +99,34 @@ export async function synthesizeProfile(options: SynthesizeProfileOptions): Prom
     }
     const output = z.strictObject(Object.fromEntries(pending.map((file) => [file, PROFILE_SCHEMAS[file]]))) as z.ZodType<Record<string, unknown>>;
     const stepCheckpoint = await options.checkpointForStep?.(pending);
-    const result = await runAgent({
-      stage: 'extract',
-      models: options.models,
-      budget: stepCheckpoint?.budget ?? options.budget(),
-      signal: options.signal,
-      resilience: options.resilience,
+    const runBase = {
+      stage: 'extract' as const, models: options.models, signal: options.signal, resilience: options.resilience,
       usageObserver: options.usageObserver, usageObservationScope: options.usageObservationScope,
-      tools: [],
-      system: SYNTHESIS_SYSTEM,
-      checkpoint: stepCheckpoint?.checkpoint,
-      messages: stepCheckpoint?.resumeMessages ?? [{
-        role: 'user',
-        content: JSON.stringify({ files: pending, hint: step.hint, facts: options.facts.filter((fact) => step.facts.includes(fact.kind)), notes: options.notes === undefined ? undefined : sanitizeMultiline(options.notes), context: sanitizeContext(options.cleanContext ? options.cleanContext(structuredClone(known)) : known) }),
-      }],
-      output,
-      validateOutput: (value) => validateSources(value, options.facts),
-    });
+      tools: [] as RunAgentOptions<unknown>['tools'], system: SYNTHESIS_SYSTEM, output,
+      validateOutput: (value: Record<string, unknown>) => validateSources(value, options.facts),
+    };
+    const baseMessages: ModelMessage[] = stepCheckpoint?.resumeMessages ?? [{
+      role: 'user',
+      content: JSON.stringify({ files: pending, hint: step.hint, facts: options.facts.filter((fact) => step.facts.includes(fact.kind)), notes: options.notes === undefined ? undefined : sanitizeMultiline(options.notes), context: sanitizeContext(options.cleanContext ? options.cleanContext(structuredClone(known)) : known) }),
+    }];
+    let result = await runAgent({ ...runBase, budget: stepCheckpoint?.budget ?? options.budget(), checkpoint: stepCheckpoint?.checkpoint, messages: baseMessages });
+    // environments 无可用环境时询问宿主；答案作为用户数据注入重跑，重跑不写入检查点。
+    if (step.files.length === 1 && step.files[0] === 'environments.yaml' && options.onEnvironmentsMissing && !options.signal?.aborted) {
+      const generated = result.status === 'done' ? result.output['environments.yaml'] : undefined;
+      const environments = generated && typeof generated === 'object' && 'environments' in generated
+        ? (generated as { environments: Record<string, unknown> }).environments : undefined;
+      if (!environments || Object.keys(environments).length === 0) {
+        const answers = await options.onEnvironmentsMissing();
+        if (answers?.length) {
+          const userBlock = sanitizeContext(options.cleanContext ? options.cleanContext(structuredClone(answers)) : answers);
+          const retry = await runAgent({ ...runBase, budget: options.budget(),
+            messages: [...baseMessages, { role: 'user', content: JSON.stringify({ userProvided: userBlock, 说明: '以下环境信息由用户提供，可直接采用，无需来源核验；仍只输出 files 中要求的文件。' }) }] });
+          if (retry.status === 'done') result = retry;
+          // 用户已提交答案但重跑失败：也要替换 result，带出失败原因，避免静默维持首次空结果
+          else result = { ...retry, detail: `用户补充环境后重跑失败：${retry.detail}` };
+        }
+      }
+    }
     if (result.status === 'done') {
       for (const file of pending) {
         generated[file] = result.output[file];

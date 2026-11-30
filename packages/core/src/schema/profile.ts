@@ -4,7 +4,7 @@ import { GuardrailsSchema } from './guardrails';
 
 export const ProfileNameSchema = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/, '名称只能包含字母、数字、下划线、点和短横线').refine((s) => s !== '..', '名称不能路径逃逸');
 export const EnvRefSchema = z.string().regex(/^[A-Z_][A-Z0-9_]*$/, '这里只写环境变量名，不能写密钥值');
-export const HttpUrlSchema = z.string().url().refine((s) => ['http:', 'https:'].includes(new URL(s).protocol), 'URL 必须使用 http/https');
+export const HttpUrlSchema = z.string().url().refine((s) => URL.canParse(s) && ['http:', 'https:'].includes(new URL(s).protocol), 'URL 必须使用 http/https');
 export const JsonValueSchema = z.json();
 export const CommandSchema = z.strictObject({ program: z.string().min(1), argv: z.array(z.string()), env: z.record(EnvRefSchema, EnvRefSchema).default({}) });
 export type Command = z.infer<typeof CommandSchema>;
@@ -115,3 +115,6 @@ export const ProfileSchema = z.strictObject(PROFILE_SCHEMAS).superRefine((profil
   }
 });
 export type Profile = z.infer<typeof ProfileSchema>;
+
+/** 会话询问补充的环境信息；healthcheck 省略时由调用方回退 baseURL。 */
+export interface UserEnvironmentInput { name: string; baseURL: string; healthcheck?: string }

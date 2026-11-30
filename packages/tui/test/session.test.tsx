@@ -1,6 +1,6 @@
 import { cleanup, render } from 'ink-testing-library';
 import { afterEach, expect, it, vi } from 'vitest';
-import { Approvals, ArtifactStore, loadProfile, readProfileFile, readProfileFiles } from '@crosscheck/core';
+import { Approvals, ArtifactStore, loadProfile, readProfileFile, readProfileFiles, type UserEnvironmentInput } from '@crosscheck/core';
 import type { CommandDependencies } from '../../cli/src/context';
 import { createSlashDispatcher, sessionCommand, sessionSlashCommands, tokenizeCommand } from '../../cli/src/session';
 import * as tui from '../src/index';
@@ -1831,4 +1831,69 @@ it('工具条目不进入恢复的历史：/resume 后不显示', async () => {
   await waitFor(() => frame(ui).includes('之前的回复'));
   expect(frame(ui)).not.toContain('⏺');
   expect(frame(ui)).not.toContain('✓');
+});
+
+// 每次按键后让 React 完成一次渲染（useInput 闭包才拿到最新 stage），否则连发按键会被同一个旧闭包吞掉。
+const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+it('/init 执行中可被环境询问表单接管并提交答案', async () => {
+  let handler: ((request: { candidates: string[] }) => Promise<UserEnvironmentInput[] | undefined>) | undefined;
+  const options: RunSessionOptions = { ...noUsage, tokenize: (text) => [text],
+    registerAsk: (registered) => { handler = registered ?? undefined; },
+    runSlashCommand: async () => {
+      const answer = await handler!({ candidates: ['http://localhost:8080'] });
+      return { kind: 'log', code: 0, lines: [`答案：${JSON.stringify(answer)}`] };
+    },
+    resolveReview: async () => { throw new Error('unused'); }, chatReply: async () => '' };
+  const ui = render(<SessionApp options={options} />);
+  await waitFor(() => Boolean(handler));
+  ui.stdin.write('/init'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('补充环境信息'));
+  ui.stdin.write(KEYS.enter); await tick(); // 选用候选
+  ui.stdin.write(KEYS.enter); await tick(); // 名称默认
+  ui.stdin.write(KEYS.enter); await tick(); // healthcheck 默认
+  ui.stdin.write(KEYS.enter); await tick(); // 提交
+  await waitFor(() => frame(ui).includes('答案'));
+  expect(frame(ui)).toContain('"baseURL":"http://localhost:8080"');
+  expect(frame(ui)).toContain('"healthcheck":"http://localhost:8080"');
+});
+
+it('Esc 跳过询问返回 undefined，答案原样回传命令', async () => {
+  let handler: ((request: { candidates: string[] }) => Promise<UserEnvironmentInput[] | undefined>) | undefined;
+  const options: RunSessionOptions = { ...noUsage, tokenize: (text) => [text],
+    registerAsk: (registered) => { handler = registered ?? undefined; },
+    runSlashCommand: async () => {
+      const answer = await handler!({ candidates: [] });
+      return { kind: 'log', code: 2, lines: [`答案：${String(answer)}`] };
+    },
+    resolveReview: async () => { throw new Error('unused'); }, chatReply: async () => '' };
+  const ui = render(<SessionApp options={options} />);
+  await waitFor(() => Boolean(handler));
+  ui.stdin.write('/init'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('补充环境信息'));
+  ui.stdin.write(KEYS.escape); await tick();
+  await waitFor(() => frame(ui).includes('答案：undefined'));
+  expect(frame(ui)).toContain('退出码 2');
+});
+
+it('/profile 执行中同样触发环境询问接管并提交答案', async () => {
+  let handler: ((request: { candidates: string[] }) => Promise<UserEnvironmentInput[] | undefined>) | undefined;
+  const options: RunSessionOptions = { ...noUsage, tokenize: (text) => [text],
+    registerAsk: (registered) => { handler = registered ?? undefined; },
+    runSlashCommand: async () => {
+      const answer = await handler!({ candidates: ['http://localhost:5173'] });
+      return { kind: 'log', code: 0, lines: [`答案：${JSON.stringify(answer)}`] };
+    },
+    resolveReview: async () => { throw new Error('unused'); }, chatReply: async () => '' };
+  const ui = render(<SessionApp options={options} />);
+  await waitFor(() => Boolean(handler));
+  ui.stdin.write('/profile'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('补充环境信息'));
+  ui.stdin.write(KEYS.enter); await tick(); // 选用候选
+  ui.stdin.write(KEYS.enter); await tick(); // 名称默认
+  ui.stdin.write(KEYS.enter); await tick(); // healthcheck 默认
+  ui.stdin.write(KEYS.enter); await tick(); // 提交
+  await waitFor(() => frame(ui).includes('答案'));
+  expect(frame(ui)).toContain('"baseURL":"http://localhost:5173"');
+  expect(frame(ui)).toContain('退出码 0');
 });

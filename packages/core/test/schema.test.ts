@@ -3,6 +3,7 @@ import {
   ClauseSchema,
   ConfigSchema,
   GuardrailsSchema,
+  HttpUrlSchema,
   JudgementSchema,
   ModuleCasesSchema,
   ModuleClausesSchema,
@@ -120,5 +121,20 @@ describe('JudgementSchema', () => {
   it('verdict 只能是 pass/fail/unclear', () => {
     const j = { expectationId: 'E1', verdict: 'ok', evidenceIds: [], reasoning: 'x' };
     expect(JudgementSchema.safeParse(j).success).toBe(false);
+  });
+});
+
+describe('HttpUrlSchema', () => {
+  it('不可解析字符串 safeParse 安全失败而不抛异常', () => {
+    // zod 4 中 refine 先于 .url() 执行，refine 内必须先判可解析，否则异常穿透 safeParse
+    expect(() => HttpUrlSchema.safeParse('[REDACTED]')).not.toThrow();
+    expect(HttpUrlSchema.safeParse('[REDACTED]').success).toBe(false);
+    expect(() => HttpUrlSchema.safeParse('not a url')).not.toThrow();
+    expect(HttpUrlSchema.safeParse('not a url').success).toBe(false);
+  });
+
+  it('http://[REDACTED]/x 同样安全失败', () => {
+    expect(() => HttpUrlSchema.safeParse('http://[REDACTED]/x')).not.toThrow();
+    expect(HttpUrlSchema.safeParse('http://[REDACTED]/x').success).toBe(false);
   });
 });

@@ -11,7 +11,6 @@ interface FactBase {
 
 export type DiscoveryFact = FactBase & (
   | { kind: 'api'; method: string; path: string; summary: string; parameters: { name: string; in: string; required: boolean; type?: string }[]; servers: string[] }
-  | { kind: 'project'; ecosystem: string; name: string }
   | { kind: 'command'; name: string; command: string }
   | { kind: 'port'; port: number; service?: string }
   | { kind: 'environment-variable'; name: string }

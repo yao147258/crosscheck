@@ -22,22 +22,18 @@ export interface CliArgs {
 
 export const HELP = `Crosscheck 本地验收 CLI（Node >=22.12）
   crosscheck（无参数：进入交互会话，stdin/stdout 均须为 TTY）
-  crosscheck init [--refresh] [--diagnostic] [--openapi <文件>]... [--project <目录>]
-  crosscheck profile [--openapi <文件>]... [--project <目录>]
-  crosscheck reqs --module <id> [--project <目录>]
-  crosscheck plan --module <id> [--project <目录>]
-  crosscheck review [notes|profile|clauses|cases|results] [--module <id>] [--run <runId>] [--project <目录>]
   crosscheck run [--module <id>]... [--case <id>]... [--resume [runId]] [--project <目录>] [--environment <名称>] [--open]
   crosscheck report <runId> [--project <目录>] [--open]
   crosscheck impact [--since <commit>] [--json] [--project <目录>]
   crosscheck --help
+init、profile、reqs、plan、review 仅在交互会话中可用：进入会话后使用 /init、/profile、/reqs、/plan、/review。
 会话支持 /init /profile /reqs /plan /review /run /report /impact /status /usage /sessions /resume /help /clear /exit；输入以 / 开头时显示命令提示，Tab 补全所选命令；命令失败显示退出码但不结束会话。
 /sessions 列出启动项目的历史会话；/resume <UUID> 恢复指定会话，无参数时交互选择会话（↑/↓ 选择，Enter 恢复，Esc 取消），不自动恢复。
 /usage 查看启动项目累计；/usage --session [UUID] 查询当前或指定会话。/clear 开启新会话，不删除旧会话或用量记录。
 会话聊天会在发送与保存前脱敏，可能改变文字含义；脱敏不保证覆盖所有秘密。
 普通文本使用 planner 模型和当前项目只读摘要，模型无工具；审核仍须人工确认。
-init 生成并自动确认笔记，生成七份画像，自动确认来源核验通过的 api-catalog 与 pages，其余画像进入 review 由人确认；profile 可单独重跑画像；reqs/plan 只写草稿，条款与用例只能在 review 中由人确认。
-review 需要交互式终端；编辑使用 VISUAL 或 EDITOR 指定的编辑器，确认人取 CROSSCHECK_REVIEWER 或系统用户名。
+/init 生成并自动确认笔记，生成七份画像，自动确认来源核验通过的 api-catalog 与 pages，其余画像进入 review 由人确认；/profile 可单独重跑画像；/reqs、/plan 只写草稿，条款与用例只能在 review 中由人确认。
+编辑使用 VISUAL 或 EDITOR 指定的编辑器，确认人取 CROSSCHECK_REVIEWER 或系统用户名。
 run 中重复 module/case 各自为集合，两类筛选取交集。未知/空选择不视为通过。
 report 仅读取历史快照与真实证据，离线重建 JSON/JUnit/HTML。
 impact 默认 --since HEAD，仅比较已解析提交与当前磁盘，不调用模型、不写入或确认工件；完整分析退出 0，缺口或取消退出 2，宿主错误退出 3。确定依赖不表示必然失败，未发现关联不保证无影响。
@@ -65,7 +61,7 @@ export function parseArgs(args: string[]): CliArgs {
   if (args.length === 0) return { command: 'session', project: process.cwd(), open: false };
   if (args.length === 1 && ['--help', '-h', 'help'].includes(args[0]!)) return { command: 'help', project: process.cwd(), open: false };
   const command = args[0] as Command;
-  if (!COMMANDS.includes(command)) throw new Error('请选择 init、profile、reqs、plan、review、run、report 或 impact；使用 --help 查看参数');
+  if (!COMMANDS.includes(command)) throw new Error('请选择 run、report 或 impact，或无参数进入交互会话；init、profile、reqs、plan、review 仅在交互会话中使用；使用 --help 查看参数');
   const result: CliArgs = { command, project: process.cwd(), open: false, ...(command === 'impact' ? { since: 'HEAD', json: false } : {}) };
   const seen = new Set<string>();
   let index = 1;

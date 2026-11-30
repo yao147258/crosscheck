@@ -33,16 +33,16 @@ pnpm workspace，12 个包，依赖方向：core/models/agent 等底层包绝不
 - `@crosscheck/models` — 用户级 `~/.crosscheck/config.yaml` 的 provider/角色解析（仅 openai/anthropic 两类 provider），重试与备用模型，用量账本
 - `@crosscheck/agent` — `runAgent` 循环：工具授予、预算执行、结构化输出校验、检查点
 - `@crosscheck/tools` — browser/http/db/auth/fixture/evidence 工具，含脱敏
-- `@crosscheck/discovery` — 只读项目扫描：静态扫描、OpenAPI 插件、模型探索、笔记与画像合成
+- `@crosscheck/discovery` — 只读项目扫描：OpenAPI 插件、模型探索、笔记与画像合成
 - `@crosscheck/requirements` / `planner` / `runner` / `report` — 条款提取 / 用例草稿 / 执行与双判 / 报告
 - `crosscheck`（`packages/cli`）— 所有命令入口（`init`/`profile`/`reqs`/`plan`/`review`/`impact`/`run`/`report`）
 - `@crosscheck/tui` — Ink 交互审核界面
 
-主流程：`init → reqs → review clauses → plan → review cases → run`。
+主流程（交互会话内）：`/init → /reqs → /review clauses → /plan → /review cases → /run`；独立 CLI 仅保留 `run`/`report`/`impact` 无头子集。
 
 ### 预算体系
 
-`packages/core/src/budget/budget.ts`：steps/tokens/minutes 三维。项目 `.crosscheck/config.yaml` 的 `budget.perCase`（默认 60 步/40 万 token/10 分钟）用于单用例执行**和画像合成步骤**（`packages/cli/src/profile.ts:100`）；`budget.discovery`（默认 80 步/60 万 token/15 分钟）用于 init 笔记生成与模型探索。`exhausted()` 是每轮检查，`overrun()` 是调用后检查（严格大于才判超额），agent 循环据此以 reason `budget` 阻断。`minutes` 可显式写 `null` 表示不限时（省略取默认值）；不限时 `remainingMs()` 返回 `Infinity`，消费点必须以 `Number.isFinite` 判断后再创建死线（`setTimeout` 会钳到 1ms 立即触发；`AbortSignal.timeout` 直接抛 RangeError）。
+`packages/core/src/budget/budget.ts`：steps/tokens/minutes 三维。项目 `.crosscheck/config.yaml` 的 `budget.perCase`（默认 60 步/40 万 token/10 分钟）用于单用例执行**和画像合成步骤**（`packages/cli/src/profile.ts:110`）；`budget.discovery`（默认 80 步/60 万 token/15 分钟）用于 init 笔记生成与模型探索。`exhausted()` 是每轮检查，`overrun()` 是调用后检查（严格大于才判超额），agent 循环据此以 reason `budget` 阻断。`minutes` 可显式写 `null` 表示不限时（省略取默认值）；不限时 `remainingMs()` 返回 `Infinity`，消费点必须以 `Number.isFinite` 判断后再创建死线（`setTimeout` 会钳到 1ms 立即触发；`AbortSignal.timeout` 直接抛 RangeError）。
 
 ### 阻断原因与检查点
 

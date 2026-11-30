@@ -105,3 +105,19 @@ export function sanitizeContext<T>(value: T): T {
   }
   return value;
 }
+
+/**
+ * 画像草稿专用清洗：字符串先做已知密钥替换再做行级脱敏；键名含已知密钥的条目整条剔除。
+ * 不沿用证据清洗的“敏感键名整值替换”规则——画像记录键是业务命名（如 admin_reset_password），
+ * 按子串删除会把合法条目连同名下结构一起毁掉。
+ */
+export function sanitizeProfileDraft<T>(value: T, redactText: (text: string) => string): T {
+  if (typeof value === 'string') return sanitizeMultiline(redactText(value)) as T;
+  if (Array.isArray(value)) return value.map((item) => sanitizeProfileDraft(item, redactText)) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => redactText(key) === key)
+      .map(([key, child]) => [key, sanitizeProfileDraft(child, redactText)])) as T;
+  }
+  return value;
+}

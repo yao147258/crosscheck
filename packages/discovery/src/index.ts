@@ -5,7 +5,6 @@ export { ProjectHostError, createProjectReader, isSafeProjectPath, normalizeSafe
 export { REQUIREMENT_DOC_LIMITS, createDiskDocLister, expandRequirementDocs, parseDocEntry, DocFileLimitError } from './requirement-docs';
 export type { DocDirLister } from './requirement-docs';
 export { discover } from './discover';
-export { staticScanPlugin } from './static-scan';
 export { openApiPlugin } from './openapi';
 export { SYNTHESIS_STEPS, SYNTHESIS_SYSTEM, synthesizeProfile } from './synthesize-profile';
 export type { SynthesisStepReport, SynthesizeProfileOptions, SynthesizeProfileResult } from './synthesize-profile';
