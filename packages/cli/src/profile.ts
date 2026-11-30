@@ -12,6 +12,14 @@ export const DEFAULT_OPENAPI_FILES = [
   'docs/openapi.yaml', 'docs/openapi.json', 'api/openapi.yaml',
 ];
 
+/** 从笔记与事实中提取候选 baseURL，作为询问表单的快捷项；数量上限 8。 */
+function extractUrlCandidates(notes: string | undefined, facts: DiscoveryFact[]): string[] {
+  const urls = new Set<string>();
+  for (const match of notes?.matchAll(/https?:\/\/[^\s'"<>）】，。]+/g) ?? []) urls.add(match[0].replace(/[.,;:]+$/, ''));
+  for (const fact of facts) if (fact.kind === 'port') urls.add(`http://localhost:${fact.port}`);
+  return [...urls].slice(0, 8);
+}
+
 export async function profileCommand(args: CliArgs, log: (s: string) => void, deps: CommandDependencies = {}, signal?: AbortSignal): Promise<number> {
   const usageObservationScope = deps.usageObservationScope ?? createUsageObservationScope();
   return withInterrupt(signal, async (sig) => {
@@ -91,12 +99,14 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
       models: contentHash(models.map((c) => c.ref)), system: contentHash(SYNTHESIS_SYSTEM),
       facts: factsHash, existing: existingHash,
     });
+    const ask = deps.init?.ask;
     const result = await synthesizeProfile({
       facts: redactor.value([...scan.facts, ...explored]),
       notes: redactor.text(notes),
       existing: sanitizeContext(redactor.value(existing)),
       cleanContext: (value) => redactor.value(value),
       models,
+      onEnvironmentsMissing: ask ? () => ask({ candidates: extractUrlCandidates(notes, [...scan.facts, ...explored]) }) : undefined,
       budget: () => new BudgetTracker(config.budget.perCase),
       checkpointForStep: async (files) => {
         const step = { store: synthStore, stage: 'extract', log, id: `profile-synthesize:${files.join('+')}`, fingerprint: synthFingerprint };

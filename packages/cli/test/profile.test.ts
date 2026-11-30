@@ -30,6 +30,44 @@ const STEPS = [finish(['environments.yaml']), finish(['auth.yaml']), finish(['ap
 
 const EXPLORE: ScriptStep = { toolCalls: [{ name: 'finish', input: { findings: [] } }] };
 
+const EMPTY_ENV: ScriptStep = { toolCalls: [{ name: 'finish', input: { 'environments.yaml': { version: 1, environments: {} } } } ] };
+const USER_ENV: ScriptStep = { toolCalls: [{ name: 'finish', input: { 'environments.yaml': { version: 1, environments: { localhost: { baseURL: 'http://localhost:8080', healthcheck: 'http://localhost:8080', reset: null } } } } } ] };
+const GUARDRAILS_BLOCKED: ScriptStep = { toolCalls: [{ name: 'report_blocked', input: { reason: 'environments 为空，无法生成 allowedHosts' } } ] };
+
+it('environments 为空时询问用户并按答案继续生成', async () => {
+  const { root, artifacts } = await project(true);
+  const model = scriptedModel([EXPLORE, EMPTY_ENV, USER_ENV, ...STEPS.slice(1)]);
+  const asks: Array<{ candidates: string[] }> = [];
+  const code = await cliMain(['profile', '--project', root], { log: () => {}, dependencies: { ...deps(model), init: { ask: async (request) => { asks.push(request); return [{ name: 'localhost', baseURL: 'http://localhost:8080' }]; } } } });
+  expect(code).toBe(0);
+  expect(asks).toHaveLength(1);
+  expect(Array.isArray(asks[0]!.candidates)).toBe(true);
+  // 第 3 次调用是重跑：消息包含用户数据块
+  expect(JSON.stringify(model.doGenerateCalls[2]!.prompt)).toContain('userProvided');
+  const file = await readProfileFile(artifacts, 'environments.yaml');
+  if (!file.present || !file.ok) throw new Error('画像无效');
+  expect(file.value).toEqual({ version: 1, environments: { localhost: { baseURL: 'http://localhost:8080', healthcheck: 'http://localhost:8080', reset: null } } });
+});
+
+it('用户跳过询问时按现状继续并报告 guardrails 失败', async () => {
+  const { root } = await project(true);
+  const model = scriptedModel([EXPLORE, EMPTY_ENV, GUARDRAILS_BLOCKED, ...STEPS.slice(1, 4)]);
+  const logs: string[] = [];
+  let asked = 0;
+  const code = await cliMain(['profile', '--project', root], { log: (line) => logs.push(line), dependencies: { ...deps(model), init: { ask: async () => { asked++; return undefined; } } } });
+  expect(asked).toBe(1);
+  expect(code).toBe(2);
+  expect(logs.join('\n')).toContain('生成失败 guardrails.yaml');
+});
+
+it('environments 非空时不询问', async () => {
+  const { root } = await project(true);
+  const model = scriptedModel([EXPLORE, ...STEPS]);
+  let asked = 0;
+  expect(await cliMain(['profile', '--project', root], { log: () => {}, dependencies: { ...deps(model), init: { ask: async () => { asked++; return undefined; } } } })).toBe(0);
+  expect(asked).toBe(0);
+});
+
 async function project(withConfig: boolean) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cli-init-')); roots.push(root);
   const artifacts = new ArtifactStore(root);
