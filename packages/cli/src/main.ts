@@ -41,3 +41,18 @@ export async function cliMain(argv: string[], options: { log?: (s: string) => vo
     return 3;
   }
 }
+
+/** 独立命令白名单：仅无头子集；init/profile/reqs/plan/review 一律经交互会话使用。 */
+const BINARY_COMMANDS = new Set(['run', 'report', 'impact']);
+
+export async function binaryMain(argv: string[], options: Parameters<typeof cliMain>[1] = {}): Promise<number> {
+  const log = options.log ?? console.log;
+  try {
+    const command = parseArgs(argv).command;
+    if (command !== 'session' && command !== 'help' && !BINARY_COMMANDS.has(command)) {
+      log(`${command} 仅在交互会话中可用：运行 crosscheck 进入会话后使用 /${command}`);
+      return 2;
+    }
+  } catch { /* 参数错误交给 cliMain 统一报告。 */ }
+  return cliMain(argv, options);
+}

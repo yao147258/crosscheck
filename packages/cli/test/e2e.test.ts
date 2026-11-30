@@ -262,9 +262,9 @@ it('init 内审核画像 → reqs → plan → review → run 全链路', async 
   expect((await exec(runtime, [production, 'report', runId, '--project', root], { timeout: 20000 })).stdout).toContain('报告');
 }, 60000);
 
-it('生产 CLI help 可用且非 TTY review 拒绝 2', async () => {
-  expect((await exec(runtime, [production, '--help'])).stdout).toContain('crosscheck review');
-  await expect(exec(runtime, [production, 'review'])).rejects.toMatchObject({ code: 2, stdout: expect.stringContaining('交互式终端') });
+it('生产 CLI help 可用且独立入口 review 拒绝 2', async () => {
+  expect((await exec(runtime, [production, '--help'])).stdout).toContain('crosscheck run');
+  await expect(exec(runtime, [production, 'review'])).rejects.toMatchObject({ code: 2, stdout: expect.stringContaining('仅在交互会话中可用') });
 });
 
 it.each(['abort', 'SIGINT', 'SIGTERM'])('Windows等价IPC控制%s中断真实HTTP资源，await保存incomplete，resume新attempt', async control => {
