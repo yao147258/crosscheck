@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { hasProgressListener, reportProgress, summarizeInput, withProgress } from '../src/progress';
+import { hasProgressListener, reportProgress, reportToolCall, summarizeInput, withProgress, type ProgressListener, type ToolCallDisplay } from '../src/progress';
 
 it('进度只送达当前异步上下文的监听器，监听器异常不外抛', async () => {
   const a: string[] = [], b: string[] = [];
@@ -22,5 +22,20 @@ it('概括工具输入时跳过敏感字段与非标量字段并截断', () => {
 it('仅在登记了进度监听器的异步上下文内报告存在监听器', async () => {
   expect(hasProgressListener()).toBe(false);
   await withProgress(() => {}, async () => { expect(hasProgressListener()).toBe(true); });
+});
+
+it('工具调用事件送达当前监听器的 toolCall 方法，缺失、异常或无监听器时静默', async () => {
+  const events: ToolCallDisplay[] = [], plain: string[] = [];
+  const rich = ((line: string) => plain.push(line)) as ProgressListener;
+  rich.toolCall = (e) => events.push(e);
+  await Promise.all([
+    withProgress(rich, async () => { await Promise.resolve(); reportToolCall({ phase: 'start', name: 'http_request', summary: 'method=GET', ok: false }); }),
+    withProgress((line) => plain.push(line), () => { reportToolCall({ phase: 'start', name: 'other', summary: '', ok: false }); }),
+  ]);
+  reportToolCall({ phase: 'end', name: 'other', summary: '', ok: true });
+  expect(events).toEqual([{ phase: 'start', name: 'http_request', summary: 'method=GET', ok: false }]);
+  const bad = (() => {}) as ProgressListener;
+  bad.toolCall = () => { throw new Error('坏监听器'); };
+  expect(() => withProgress(bad, () => reportToolCall({ phase: 'start', name: 'x', summary: '', ok: false }))).not.toThrow();
 });
 

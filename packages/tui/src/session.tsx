@@ -1,4 +1,5 @@
 import type { ProfileFile } from '@crosscheck/core';
+import type { ToolCallDisplay } from '@crosscheck/models';
 import { Box, Text, render, useApp, useBoxMetrics, useCursor, useInput, useWindowSize, type DOMElement } from 'ink';
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App } from './app';
@@ -7,6 +8,8 @@ import { formatTime, safeText, SessionHeader, type SessionInfo } from './header'
 import { initialRoute, type ReviewView } from './routes';
 
 export interface ChatMessage { role: 'user' | 'assistant'; content: string }
+/** 对话流中的工具调用条目：执行中实时出现，结束后原位更新状态；不进会话存档与模型上下文。 */
+export interface ToolEntry { role: 'tool'; name: string; summary: string; status: 'running' | 'ok' | 'failed' }
 
 /** 信号中止可以阻止重试，但独立失败不能仅因时间重叠而归类为取消。 */
 export function isSessionCancellation(signal: AbortSignal, error: unknown): boolean {
@@ -22,7 +25,11 @@ export type SlashCommandResult =
       /** 宿主保证这些递增索引指向固定诊断，且未混入用户或服务返回的文本。 */
       fixedDiagnosticLineIndices?: readonly number[]; truncateLineIndices?: readonly number[] };
 export interface SlashCommandMeta { name: string; description: string }
-export type SessionProgress = (text: string, kind?: 'warning') => void;
+export interface SessionProgress {
+  (text: string, kind?: 'warning'): void;
+  /** 提供时接收结构化工具调用事件（对话流条目）；缺省只收文本行。 */
+  toolCall?: (event: ToolCallDisplay) => void;
+}
 /** 登记业务结果确定后必须等待的收尾；收尾不受本次业务取消控制。 */
 export type RegisterSessionSettle = (settle: () => Promise<void>) => void;
 export interface SessionPersistence {
@@ -79,7 +86,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const { height } = useBoxMetrics(content);
   const inputHeight = Math.min(3, Math.max(1, rows));
   const launchedAt = useMemo(() => formatTime(new Date()), []);
-  const [messages, setMessages] = useState<Array<ChatMessage & { reportLines?: Array<{ text: string; truncate: boolean }> }>>([]);
+  const [messages, setMessages] = useState<Array<ChatMessage & { reportLines?: Array<{ text: string; truncate: boolean }> } | ToolEntry>>([]);
   const [input, setInput] = useState('');
   const inputRef = useRef('');
   // 光标位置按输入文本的码点索引（避免拆散代理对）；方向键移动，插入与删除都发生在光标处。
@@ -188,6 +195,22 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       if (kind === 'warning') warnings.add(line);
       const lines = line.split('\n').filter((item) => item.trim());
       if (lines.length) setActivity((items) => [...items, ...lines].slice(-ACTIVITY_LINES));
+    };
+    // 工具调用条目：start 追加执行中条目，end 原位更新最近一个同名条目；操作结束后迟到的事件直接丢弃。
+    progress.toolCall = (event) => {
+      if (operation.current !== activeController) return;
+      setMessages((items) => {
+        if (event.phase === 'start') return [...items, { role: 'tool', name: event.name, summary: event.summary, status: 'running' }];
+        for (let i = items.length - 1; i >= 0; i--) {
+          const item = items[i]!;
+          if (item.role === 'tool' && item.status === 'running' && item.name === event.name) {
+            const next = [...items];
+            next[i] = { ...item, status: event.ok ? 'ok' : 'failed' };
+            return next;
+          }
+        }
+        return items;
+      });
     };
     const settleTasks: Array<() => Promise<void>> = [];
     const registerSettle: RegisterSessionSettle = settle => { settleTasks.push(settle); };
@@ -471,6 +494,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         {messages.map((m, i) => m.role === 'user'
           // 用户消息底色与 header 提示文字同色（gray），随终端主题保持一致
           ? <Box key={i} backgroundColor="gray"><Text color="black">{safeText(m.content)}</Text></Box>
+          : m.role === 'tool'
+          ? <Text key={i} color="gray" wrap="truncate-end">{`${m.status === 'running' ? '⏺' : m.status === 'ok' ? '✓' : '✗'} ${safeText(m.name)}${m.summary ? ` ${safeText(m.summary)}` : ''}`}</Text>
           : m.reportLines ? <Box key={i} flexDirection="column">
             {m.reportLines.map(({ text, truncate }, index) => <Text key={index} wrap={truncate ? 'truncate-end' : 'wrap'}>{safeText(text).replace(/\n/g, '\\n')}</Text>)}
           </Box> : <Text key={i}>{safeText(m.content)}</Text>)}

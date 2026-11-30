@@ -7,12 +7,13 @@ import * as tui from '../src/index';
 import { scriptedModel } from '../../agent/src/testing/scripted-model';
 import { createUsageObserver, projectUsageLocation, readUsage } from '../../models/src/usage-ledger';
 import { readdir, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { SessionStore } from '../../cli/src/session-store';
 import { FIXED_CHAT_SYSTEM } from '../../cli/src/chat-context';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { ReviewSession } from '../src/io/session';
-import { SessionApp, type RunSessionOptions } from '../src/session';
+import { SessionApp, type ChatMessage, type RunSessionOptions } from '../src/session';
 import { cleanupProjects, createProject, PROFILE_FILES_CONTENT } from './fixture';
 import { deferred, KEYS, renderInteractive, terminalSnapshot, waitFor } from './helpers';
 
@@ -1758,4 +1759,76 @@ it('空输入按 Home 与 End 不改变内容，输入仍正常落在末尾', as
   await waitFor(() => frame(ui).includes('> ok'));
   ui.stdin.write(KEYS.home); ui.stdin.write('!');
   await waitFor(() => frame(ui).includes('> !ok'));
+});
+
+const toolOptions = (run: NonNullable<RunSessionOptions['runSlashCommand']>): RunSessionOptions => ({ ...noUsage, tokenize: text => [text], runSlashCommand: run, resolveReview: async () => { throw new Error('unused'); }, chatReply: async () => '' });
+
+it('工具调用以对话流条目显示：执行中实时出现，结束后原位更新状态并保留', async () => {
+  const gate = deferred<void>();
+  const ui = render(<SessionApp options={toolOptions(async (_tokens, _signal, onProgress) => {
+    onProgress?.toolCall?.({ phase: 'start', name: 'http_request', summary: 'method=GET, path=/api/items', ok: false });
+    await gate.promise;
+    onProgress?.toolCall?.({ phase: 'end', name: 'http_request', summary: 'method=GET, path=/api/items', ok: true });
+    return { kind: 'log', code: 0, lines: ['完成'] };
+  })} />);
+  ui.stdin.write('/status'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('⏺ http_request method=GET, path=/api/items'));
+  gate.resolve();
+  await waitFor(() => frame(ui).includes('✓ http_request method=GET, path=/api/items'));
+  // 命令结束后 activity 清空，但工具条目保留在对话流里。
+  expect(frame(ui)).toContain('退出码 0');
+  expect(frame(ui)).toContain('✓ http_request method=GET, path=/api/items');
+  expect(frame(ui)).not.toContain('⏺ http_request');
+});
+
+it('工具执行失败时条目更新为失败标记', async () => {
+  const ui = render(<SessionApp options={toolOptions(async (_tokens, _signal, onProgress) => {
+    onProgress?.toolCall?.({ phase: 'start', name: 'browser_action', summary: 'action=click, selector=#btn', ok: false });
+    onProgress?.toolCall?.({ phase: 'end', name: 'browser_action', summary: 'action=click, selector=#btn', ok: false });
+    return { kind: 'log', code: 1, lines: [] };
+  })} />);
+  ui.stdin.write('/status'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('✗ browser_action action=click, selector=#btn'));
+});
+
+it('多个工具调用按事件顺序排列，end 只更新对应条目', async () => {
+  const ui = render(<SessionApp options={toolOptions(async (_tokens, _signal, onProgress) => {
+    onProgress?.toolCall?.({ phase: 'start', name: 'http_request', summary: 'a=1', ok: false });
+    onProgress?.toolCall?.({ phase: 'end', name: 'http_request', summary: 'a=1', ok: true });
+    onProgress?.toolCall?.({ phase: 'start', name: 'db_query', summary: 'query=users', ok: false });
+    return { kind: 'log', code: 0, lines: [] };
+  })} />);
+  ui.stdin.write('/status'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('⏺ db_query query=users'));
+  const lines = frame(ui).split('\n');
+  expect(lines.findIndex(line => line.includes('✓ http_request'))).toBeLessThan(lines.findIndex(line => line.includes('⏺ db_query')));
+});
+
+it('工具条目不进入恢复的历史：/resume 后不显示', async () => {
+  const { root } = await createProject();
+  const home = path.join(root, 'user');
+  const id = randomUUID();
+  const store = new SessionStore(root, home);
+  await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '之前的问题' });
+  await store.append(id, 1, { kind: 'end', begin: 1, status: 'success', output: '之前的回复', reply: '之前的回复' });
+  const options: RunSessionOptions = {
+    ...noUsage, tokenize: text => text.split(/\s+/),
+    runSlashCommand: async (tokens) => {
+      if (tokens[0] === 'resume') {
+        const snapshot = await store.load(tokens[1]!);
+        const messages: ChatMessage[] = [
+          ...snapshot!.entries.filter(e => e.kind === 'begin').map(e => ({ role: 'user' as const, content: (e as { input: string }).input })),
+          ...snapshot!.entries.filter(e => e.kind === 'end').map(e => ({ role: 'assistant' as const, content: (e as { output: string }).output })),
+        ];
+        return { kind: 'resume', messages, activate: () => {} };
+      }
+      return { kind: 'log', code: 0, lines: [] };
+    },
+    resolveReview: async () => { throw new Error('unused'); }, chatReply: async () => '',
+  };
+  const ui = render(<SessionApp options={options} />);
+  ui.stdin.write(`/resume ${id}`); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('之前的回复'));
+  expect(frame(ui)).not.toContain('⏺');
+  expect(frame(ui)).not.toContain('✓');
 });

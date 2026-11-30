@@ -1,7 +1,19 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+/** 工具调用显示事件：start 表示开始执行，end 携带最终状态；summary 已脱敏截断。 */
+export interface ToolCallDisplay {
+  phase: 'start' | 'end';
+  name: string;
+  summary: string;
+  ok: boolean;
+}
+
 /** 进度监听器：接收一行面向用户的执行提示（模型请求、工具调用等）。 */
-export type ProgressListener = (text: string) => void;
+export interface ProgressListener {
+  (text: string): void;
+  /** 提供时接收结构化工具调用事件（对话流条目）；缺省只收文本行。 */
+  toolCall?: (event: ToolCallDisplay) => void;
+}
 
 const storage = new AsyncLocalStorage<ProgressListener>();
 
@@ -13,6 +25,11 @@ export function withProgress<T>(listener: ProgressListener | undefined, fn: () =
 /** 上报一行执行提示；没有监听器时静默忽略，监听器异常不影响实际执行。 */
 export function reportProgress(text: string): void {
   try { storage.getStore()?.(text); } catch { /* 提示失败不能影响执行。 */ }
+}
+
+/** 上报工具调用显示事件；监听器缺失 toolCall、异常或无监听器时静默忽略。 */
+export function reportToolCall(event: ToolCallDisplay): void {
+  try { storage.getStore()?.toolCall?.(event); } catch { /* 显示失败不能影响执行。 */ }
 }
 
 /** 当前异步上下文是否已登记进度监听器（例如交互会话），用于决定是否由命令自行输出进度。 */

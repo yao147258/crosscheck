@@ -255,6 +255,9 @@ importers:
       '@crosscheck/core':
         specifier: workspace:^
         version: link:../core
+      '@crosscheck/models':
+        specifier: workspace:^
+        version: link:../models
       '@crosscheck/report':
         specifier: workspace:^
         version: link:../report

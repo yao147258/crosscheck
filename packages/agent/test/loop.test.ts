@@ -1,5 +1,5 @@
 import { BudgetTracker } from '@crosscheck/core';
-import { builtinFactories, createUsageObservationScope, withProgress, type UsageAttempt } from '@crosscheck/models';
+import { builtinFactories, createUsageObservationScope, withProgress, type ProgressListener, type ToolCallDisplay, type UsageAttempt } from '@crosscheck/models';
 import { generateText, type ModelMessage } from 'ai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
@@ -729,5 +729,68 @@ describe('runAgent', () => {
     expect(events[0]).toMatchObject({ name: 'unserializable', ok: true });
     expect(events[0]?.error).toContain('无法序列化');
     expect(promptText(model, 1)).toContain('无法序列化');
+  });
+
+  it('真实工具执行经进度上下文上报 start/end 显示事件', async () => {
+    const events: ToolCallDisplay[] = [];
+    const listener = (() => {}) as ProgressListener;
+    listener.toolCall = (e) => events.push(e);
+    const { options } = opts([
+      { toolCalls: [{ name: 'echo', input: { x: 7 } }] },
+      { toolCalls: [{ name: 'finish', input: { answer: 'ok' } }] },
+    ]);
+    await withProgress(listener, () => runAgent(options));
+    expect(events).toEqual([
+      { phase: 'start', name: 'echo', summary: 'x=7', ok: false },
+      { phase: 'end', name: 'echo', summary: 'x=7', ok: true },
+    ]);
+  });
+
+  it('工具抛错时上报 start 与 ok:false 的 end 显示事件', async () => {
+    const boom = defineTool({
+      name: 'boom',
+      category: 'browser',
+      description: '总是失败',
+      input: z.object({}),
+      execute: async () => { throw new Error('页面崩溃'); },
+    });
+    const events: ToolCallDisplay[] = [];
+    const listener = (() => {}) as ProgressListener;
+    listener.toolCall = (e) => events.push(e);
+    const { options } = opts(
+      [{ toolCalls: [{ name: 'boom', input: {} }] }, { toolCalls: [{ name: 'finish', input: { answer: 'x' } }] }],
+      { tools: [boom] },
+    );
+    await withProgress(listener, () => runAgent(options));
+    expect(events).toEqual([
+      { phase: 'start', name: 'boom', summary: '', ok: false },
+      { phase: 'end', name: 'boom', summary: '', ok: false },
+    ]);
+  });
+
+  it('委派子代理上报委派条目，子代理内部工具也逐条可见', async () => {
+    const look = defineTool({
+      name: 'look',
+      category: 'browser',
+      description: '观察页面',
+      input: z.object({}),
+      execute: async () => ({ evidenceIds: [] }),
+    });
+    const events: ToolCallDisplay[] = [];
+    const listener = (() => {}) as ProgressListener;
+    listener.toolCall = (e) => events.push(e);
+    const { options } = opts([
+      { toolCalls: [{ name: 'explore', input: { task: '打开设置页' } }] },
+      { toolCalls: [{ name: 'look', input: {} }] },
+      { toolCalls: [{ name: 'finish', input: { summary: '完成', findings: [], status: 'done' } }] },
+      { toolCalls: [{ name: 'finish', input: { answer: 'ok' } }] },
+    ], { tools: [look], delegates: [{ name: 'explore', description: '委派探索', tools: ['look'] }] });
+    await withProgress(listener, () => runAgent(options));
+    expect(events).toEqual([
+      { phase: 'start', name: 'explore', summary: 'task=打开设置页', ok: false },
+      { phase: 'start', name: 'look', summary: '', ok: false },
+      { phase: 'end', name: 'look', summary: '', ok: true },
+      { phase: 'end', name: 'explore', summary: 'task=打开设置页', ok: true },
+    ]);
   });
 });
