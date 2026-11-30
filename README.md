@@ -32,7 +32,7 @@ pnpm --filter crosscheck exec crosscheck --help
 | `impact [--since <commit>] [--json]` | 只读比较 Git 基线与当前磁盘，列出变更及画像、用例的级联影响 |
 | `run` / `report <runId>` | 执行已确认用例 / 从历史快照离线重建报告 |
 
-无参数运行 `crosscheck`（stdin 和 stdout 均需 TTY）进入常驻会话。输入 `/init`、`/profile`、`/reqs`、`/plan`、`/review`、`/run`、`/report`、`/impact`、`/status`、`/usage`、`/help`、`/clear` 或 `/exit`；参数与独立命令相同，含空格的路径用引号包围，例如 `/review cases --project "E:/my project"`。输入以 `/` 开头时输入框下方显示匹配命令与描述，Tab 在匹配命令间循环补全。每次进入审核都会重新读取对应项目的确认记录，`q` 或顶层 `Esc` 返回聊天。命令执行失败只显示退出码，不结束会话。运行中 Ctrl+C 请求取消并等待清理；空闲时使用 `/exit` 退出。
+无参数运行 `crosscheck`（stdin 和 stdout 均需 TTY）进入常驻会话。输入 `/init`、`/profile`、`/reqs`、`/plan`、`/review`、`/run`、`/report`、`/impact`、`/status`、`/usage`、`/help`、`/clear` 或 `/exit`；参数与独立命令相同，含空格的路径用引号包围，例如 `/review cases --project "E:/my project"`。输入以 `/` 开头时输入框下方显示匹配命令与描述，Tab 在匹配命令间循环补全。←/→ 在输入文本内移动光标，输入、退格与 Delete 都发生在光标处；↑/↓ 仍用于滚动与候选选择。每次进入审核都会重新读取对应项目的确认记录，`q` 或顶层 `Esc` 返回聊天。命令执行失败只显示退出码，不结束会话。运行中 Ctrl+C 请求取消并等待清理；空闲时使用 `/exit` 退出。
 
 `/status [--project <目录>]` 只读查看推断的项目阶段、待审核数量和最新测试运行；数据缺失、运行未完成或损坏会明确提示。阶段是根据已有工件推断，不代表项目已全部完成。结果待裁决数量仅针对最新运行。
 

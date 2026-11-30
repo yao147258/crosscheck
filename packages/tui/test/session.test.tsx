@@ -1661,3 +1661,41 @@ it('/resume 交互选择打开时输入其他内容会关闭候选', async () =>
   await waitFor(() => !frame(ui).includes('选择要恢复的会话') && frame(ui).includes('> x'));
   expect(runSlashCommand).toHaveBeenCalledTimes(1);
 });
+
+const inputOptions = (chatReply?: RunSessionOptions['chatReply']): RunSessionOptions => ({ ...noUsage, tokenize: text => [text], runSlashCommand: async () => ({ kind: 'exit' }), resolveReview: async () => { throw new Error('unused'); }, chatReply: chatReply ?? (async () => '') });
+
+it('左右方向键在输入框内移动光标，输入发生在光标处', async () => {
+  const ui = render(<SessionApp options={inputOptions()} />);
+  await mounted();
+  ui.stdin.write('abcd');
+  await waitFor(() => frame(ui).includes('> abcd'));
+  // ← 两次后光标停在 c 前，输入 X 插入到中间。
+  ui.stdin.write(KEYS.left); ui.stdin.write(KEYS.left); ui.stdin.write('X');
+  await waitFor(() => frame(ui).includes('> abXcd'));
+  // → 一次后光标右移越过 c，输入 Y 插入到 d 前。
+  ui.stdin.write(KEYS.right); ui.stdin.write('Y');
+  await waitFor(() => frame(ui).includes('> abXcYd'));
+});
+
+it('退格删除光标前的字符，delete 删除光标处的字符', async () => {
+  const ui = render(<SessionApp options={inputOptions()} />);
+  await mounted();
+  ui.stdin.write('中文ab');
+  await waitFor(() => frame(ui).includes('> 中文ab'));
+  // ← 两次后光标停在 a 前：退格删除“文”。
+  ui.stdin.write(KEYS.left); ui.stdin.write(KEYS.left); ui.stdin.write(KEYS.backspace);
+  await waitFor(() => frame(ui).includes('> 中ab'));
+  // 此时光标在 a 前：delete 删除 a。
+  ui.stdin.write(KEYS.delete);
+  await waitFor(() => frame(ui).includes('> 中b') && !frame(ui).includes('> 中ab'));
+});
+
+it('光标移动到边界时钳制，不改变输入内容', async () => {
+  const ui = render(<SessionApp options={inputOptions()} />);
+  await mounted();
+  // 空输入按 ← 与 →，随后输入正常落在末尾。
+  ui.stdin.write(KEYS.left); ui.stdin.write(KEYS.left); ui.stdin.write(KEYS.right); ui.stdin.write('ok');
+  await waitFor(() => frame(ui).includes('> ok'));
+  ui.stdin.write(KEYS.right); ui.stdin.write(KEYS.right); ui.stdin.write('!');
+  await waitFor(() => frame(ui).includes('> ok!'));
+});

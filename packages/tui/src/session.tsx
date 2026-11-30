@@ -81,7 +81,16 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const [messages, setMessages] = useState<Array<ChatMessage & { reportLines?: Array<{ text: string; truncate: boolean }> }>>([]);
   const [input, setInput] = useState('');
   const inputRef = useRef('');
-  const updateInput = (value: string) => { inputRef.current = value; setInput(value); };
+  // 光标位置按输入文本的码点索引（避免拆散代理对）；方向键移动，插入与删除都发生在光标处。
+  const [caret, setCaret] = useState(0);
+  const caretRef = useRef(0);
+  const updateCaret = (value: number) => { caretRef.current = value; setCaret(value); };
+  const updateInput = (value: string) => {
+    inputRef.current = value;
+    setInput(value);
+    // 整串替换后按新串长度钳制光标，避免悬空引用。
+    updateCaret(Math.min(caretRef.current, [...value].length));
+  };
   // 候选高亮：↑/↓ 在候选列表内移动高亮，Tab 用高亮项补全；编辑输入时重置为第一项。
   const [hintIndex, setHintIndex] = useState(0);
   const hintIndexRef = useRef(0);
@@ -350,8 +359,9 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   if (busy || review || reviewActive.current) cursor.setCursorPosition(undefined);
   else {
     // 显示宽度：CJK 等全角字符按 2 列计，近似值足够光标定位。
-    const text = safeText(input);
-    const textWidth = [...text].reduce((sum, ch) => sum + ((ch.codePointAt(0) ?? 0) > 0xFF ? 2 : 1), 0);
+    // 光标 x 按光标前子串的显示宽度计算，与输入光标位置一致。
+    const chars = [...safeText(input)];
+    const textWidth = chars.slice(0, Math.min(caret, chars.length)).reduce((sum, ch) => sum + ((ch.codePointAt(0) ?? 0) > 0xFF ? 2 : 1), 0);
     const x = Math.min(2 + textWidth, Math.max(0, width - 1));
     // Ink 仅在末行有内容、输出不以换行结尾时需要补偿一行。
     const cursorOffset = viewport + inputHeight + hintHeight >= rows ? 1 : 0;
@@ -417,17 +427,33 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     } else if (key.upArrow || key.downArrow) {
       const matches = matchCommands(inputRef.current);
       updateHintIndex((hintIndexRef.current + (key.upArrow ? -1 : 1) + matches.length) % matches.length);
+    } else if (key.leftArrow || key.rightArrow) {
+      const length = [...inputRef.current].length;
+      updateCaret(Math.max(0, Math.min(length, caretRef.current + (key.leftArrow ? -1 : 1))));
     } else if (key.tab) {
       const matches = matchCommands(inputRef.current);
       if (!matches.length) return;
-      updateInput(`/${matches[hintIndexRef.current % matches.length]!.name}`);
+      const text = `/${matches[hintIndexRef.current % matches.length]!.name}`;
+      updateInput(text);
+      updateCaret([...text].length);
       updateHintIndex(0);
     } else if (key.backspace || key.delete) {
       updateHintIndex(0);
-      updateInput(inputRef.current.slice(0, -1));
+      // 码点级编辑：backspace 删除光标前一个字符，delete 删除光标处一个字符。
+      const chars = [...inputRef.current];
+      const pos = caretRef.current;
+      if (key.backspace ? pos === 0 : pos >= chars.length) return;
+      chars.splice(key.backspace ? pos - 1 : pos, 1);
+      updateInput(chars.join(''));
+      updateCaret(key.backspace ? pos - 1 : pos);
     } else if (!key.ctrl && !key.meta && value) {
       updateHintIndex(0);
-      updateInput(inputRef.current + value);
+      // 粘贴等一次传入多个字符时按码点逐个插入，光标停在插入内容之后。
+      const inserted = [...value];
+      const chars = [...inputRef.current];
+      chars.splice(caretRef.current, 0, ...inserted);
+      updateInput(chars.join(''));
+      updateCaret(caretRef.current + inserted.length);
     }
   });
   if (review) return <App env={review.env} initial={initialRoute(review.args.view, review.args.modules?.[0], review.args.runId, review.args.only)} onExitToParent={review.close} />;
