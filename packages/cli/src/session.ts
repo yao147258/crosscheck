@@ -168,7 +168,7 @@ export function createSlashDispatcher(deps: CommandDependencies, session?: Sessi
   return createDispatcher(deps, session, session && sessionUsage(session, deps));
 }
 
-function createDispatcher(deps: CommandDependencies, session?: SessionState, usage?: ReturnType<typeof sessionUsage>, store = session && new SessionStore(session.project, deps.userConfigHome),
+export function createDispatcher(deps: CommandDependencies, session?: SessionState, usage?: ReturnType<typeof sessionUsage>, store = session && new SessionStore(session.project, deps.userConfigHome),
   ask?: { current: ((request: { candidates: string[] }) => Promise<UserEnvironmentInput[] | undefined>) | undefined }) {
   // 命令日志与模型/工具执行提示都实时推给会话界面，最终输出仍随结果返回。
   return (tokens: string[], signal: AbortSignal, onProgress?: SessionProgress, registerSettle?: RegisterSessionSettle): Promise<SlashCommandResult> =>
