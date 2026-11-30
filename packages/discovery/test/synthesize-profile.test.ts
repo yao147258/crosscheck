@@ -23,7 +23,9 @@ const facts: DiscoveryFact[] = [
   { kind: 'api', method: 'GET', path: '/orders', summary: '订单列表', parameters: [], servers: [], plugin: 'openapi', source: { file: 'openapi.yaml', line: 5, excerpt: '/orders' } },
 ];
 function payload(model: ReturnType<typeof scriptedModel>, index: number) {
-  const user = model.doGenerateCalls[index]!.prompt.find((message) => message.role === 'user');
+  // 重跑调用会追加新的用户消息（如用户数据块），取最后一条用户消息才能看到最新指令
+  const users = model.doGenerateCalls[index]!.prompt.filter((message) => message.role === 'user');
+  const user = users[users.length - 1];
   if (user?.role !== 'user' || user.content[0]?.type !== 'text') throw new Error('缺少用户文本消息');
   return JSON.parse(user.content[0].text);
 }
@@ -333,5 +335,37 @@ describe('synthesizeProfile', () => {
     await synthesizeProfile({ ...options(model), facts: [...facts, page] });
     expect(payload(model, 2).facts).toContainEqual(page);
     expect(payload(model, 0).facts).not.toContainEqual(page);
+  });
+
+  it('environments 为空时询问宿主并以用户答案重跑', async () => {
+    const emptyEnv = finish({ 'environments.yaml': { version: 1, environments: {} } });
+    const userEnv = finish({ 'environments.yaml': { version: 1, environments: { localhost: { baseURL: 'http://localhost:8080', healthcheck: 'http://localhost:8080', reset: null } } } });
+    const model = scriptedModel([emptyEnv, userEnv, ALL_STEPS[1]!, ALL_STEPS[2]!, ALL_STEPS[3]!, ALL_STEPS[4]!]);
+    const result = await synthesizeProfile({ ...options(model), onEnvironmentsMissing: async () => [{ name: 'localhost', baseURL: 'http://localhost:8080' }] });
+    expect(result.steps[0]).toMatchObject({ files: ['environments.yaml'], status: 'generated' });
+    expect(result.generated['environments.yaml']).toEqual({ version: 1, environments: { localhost: { baseURL: 'http://localhost:8080', healthcheck: 'http://localhost:8080', reset: null } } });
+    // 重跑消息内嵌用户数据块，且后续步骤的上下文已包含新环境
+    expect(JSON.stringify(payload(model, 1))).toContain('userProvided');
+    expect(JSON.stringify(payload(model, 2).context)).toContain('localhost');
+    expect(result.crossCheck).toEqual([]);
+  });
+
+  it('宿主返回 undefined 时按无答案继续，不重跑', async () => {
+    const emptyEnv = finish({ 'environments.yaml': { version: 1, environments: {} } });
+    const model = scriptedModel([emptyEnv, ALL_STEPS[1]!, ALL_STEPS[2]!, ALL_STEPS[3]!, ALL_STEPS[4]!]);
+    const result = await synthesizeProfile({ ...options(model), onEnvironmentsMissing: async () => undefined });
+    expect(result.steps[0]).toMatchObject({ status: 'generated' });
+    expect(result.generated['environments.yaml']).toEqual({ version: 1, environments: {} });
+    // 只有 5 次调用：没有第二次 environments 生成
+    expect(model.doGenerateCalls).toHaveLength(5);
+  });
+
+  it('environments 步骤失败时同样触发询问', async () => {
+    const blocked: ScriptStep = { toolCalls: [{ name: 'report_blocked', input: { reason: '无法确定 baseURL' } }], };
+    const userEnv = finish({ 'environments.yaml': { version: 1, environments: { localhost: { baseURL: 'http://localhost:8080', healthcheck: 'http://localhost:8080', reset: null } } } });
+    const model = scriptedModel([blocked, userEnv, ALL_STEPS[1]!, ALL_STEPS[2]!, ALL_STEPS[3]!, ALL_STEPS[4]!]);
+    const result = await synthesizeProfile({ ...options(model), onEnvironmentsMissing: async () => [{ name: 'localhost', baseURL: 'http://localhost:8080' }] });
+    expect(result.steps[0]).toMatchObject({ status: 'generated' });
+    expect(model.doGenerateCalls).toHaveLength(6);
   });
 });

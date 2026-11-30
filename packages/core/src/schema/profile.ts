@@ -115,3 +115,6 @@ export const ProfileSchema = z.strictObject(PROFILE_SCHEMAS).superRefine((profil
   }
 });
 export type Profile = z.infer<typeof ProfileSchema>;
+
+/** 会话询问补充的环境信息；healthcheck 省略时由调用方回退 baseURL。 */
+export interface UserEnvironmentInput { name: string; baseURL: string; healthcheck?: string }
