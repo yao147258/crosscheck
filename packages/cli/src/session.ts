@@ -1,5 +1,5 @@
 import { Approvals, ArtifactStore, loadUserModelConfig, loadUserModelConfigSnapshot, resolveReviewer, UserModelConfigError, type ProfileFile, type UserModelConfig, type UserModelConfigSnapshot } from '@crosscheck/core';
-import { atGenerateBoundary, builtinFactories, callWithFallback, createUsageObservationScope, readUsage, reportProgress, waitForRetry, withProgress, type TokenUsage } from '@crosscheck/models';
+import { atGenerateBoundary, builtinFactories, callWithFallback, createUsageObservationScope, estimateTokens, outputTokenLimitForEstimate, parseModelRef, readUsage, reportProgress, waitForRetry, withProgress, type ModelCandidate, type TokenUsage } from '@crosscheck/models';
 import { randomUUID } from 'node:crypto';
 import { createEditorHost, createOpener, escapeTerminalLine, isSessionCancellation, loadHomeSummary, loadStatus, ReviewSession, runSession, type ChatMessage, type RegisterSessionSettle, type SessionPersistence, type SessionProgress, type SlashCommandResult } from '@crosscheck/tui';
 import { createEvidenceRedactor } from '@crosscheck/tools';
@@ -8,6 +8,7 @@ import { appendFile, mkdir, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs, type CliArgs } from './args';
+import { compactContext, needsCompaction } from './chat-compaction';
 import { buildChatMessages, estimateChatInput, FIXED_CHAT_SYSTEM, wrapSnapshot, type ContextTurn } from './chat-context';
 import { createCommandUsageObserver, createSessionTextNormalizer, loadModelContext, resolveModels, withInterrupt, withSessionUsageContext, type CommandDependencies } from './context';
 import { formatUsageReport, formatUsageTotal } from './session-usage';
@@ -276,8 +277,34 @@ function createDispatcher(deps: CommandDependencies, session?: SessionState, usa
 type SessionChatContext = { summary?: string; turns: ContextTurn[] };
 
 export function chatReply(project: string, history: ChatMessage[], text: string, deps: CommandDependencies, signal: AbortSignal): Promise<string> {
-  // 一次性调用没有会话持久化：无快照、无压缩，仅发送调用方给定的历史。
-  return generateChatReply(project, { turns: history.map((message, index) => ({ ...message, begin: -1 - index })) }, text, undefined, deps, signal, false);
+  // 一次性调用没有会话持久化：无快照、无压缩提交，仅发送调用方给定的历史。
+  // begin 用升序假修订号：触发压缩时按 begin 过滤被覆盖轮次，恰好保留最近的轮次。
+  return generateChatReply(project, { turns: history.map((message, index) => ({ ...message, begin: index + 1 })) }, text, undefined, deps, signal, false);
+}
+
+/** 单次压缩模型调用：与聊天请求相同的边界记账，用途标记 compact；压缩指令已内嵌在 prompt 中，不传 system。 */
+async function summarizeWith(
+  candidate: ModelCandidate,
+  prompt: string, compactSignal: AbortSignal,
+  ctx: { ref: string; observer: ReturnType<typeof createCommandUsageObserver>; scope: ReturnType<typeof createUsageObservationScope>; signal: AbortSignal },
+): Promise<string> {
+  let started = false;
+  let receipt: TokenUsage | null = null;
+  let response: Awaited<ReturnType<typeof generateText>>;
+  try {
+    response = await generateText({
+      model: atGenerateBoundary(candidate.model, () => { started = true; }, usage => { receipt = usage; }),
+      maxRetries: 0,
+      messages: [{ role: 'user', content: prompt }],
+      abortSignal: compactSignal,
+      maxOutputTokens: outputTokenLimitForEstimate(parseModelRef(ctx.ref).contextWindow, estimateTokens([prompt])),
+    });
+    if (started) ctx.scope.enqueue(ctx.observer, { ref: ctx.ref, purpose: 'compact', status: 'success', usage: receipt });
+    return response.text;
+  } catch (error) {
+    if (started) ctx.scope.enqueue(ctx.observer, { ref: ctx.ref, purpose: 'compact', status: isSessionCancellation(ctx.signal, error) ? 'cancelled' : 'error', usage: receipt });
+    throw error;
+  }
 }
 
 async function generateChatReply(
@@ -300,9 +327,11 @@ async function generateChatReply(
   }
   // 请求消息：固定系统指令 + 摘要前置 + 完整有效上下文 + 本轮输入附快照；不再有 20 条切片。
   // 持久化宿主已规范化输入和历史；独立调用没有该边界，需要就地处理。
-  const messages = normalizeInHost
-    ? buildChatMessages(context.summary, context.turns, text, snapshot)
-    : buildChatMessages(context.summary, context.turns, text, snapshot).map(message => ({ ...message, content: redactor.displayText(message.content) }));
+  const toRequestMessages = (ctx: SessionChatContext) => {
+    const built = buildChatMessages(ctx.summary, ctx.turns, text, snapshot);
+    return normalizeInHost ? built : built.map(message => ({ ...message, content: redactor.displayText(message.content) }));
+  };
+  let messages = toRequestMessages(context);
   const requestFetch: typeof fetch = async (input, init) => {
     try {
       const request = new Request(input, init);
@@ -330,13 +359,40 @@ async function generateChatReply(
   const observer = createCommandUsageObserver(project, 'chat', 'planner', config.pricing, deps, line => console.warn(line));
   const scope = deps.usageObservationScope ?? createUsageObservationScope();
   try {
+    // 输入估算达到候选窗口 80% 时先压缩再发送；一次性调用没有持久化提交，压缩仅在本次请求内生效。
+    let working = context;
+    if (needsCompaction(estimateChatInput(FIXED_CHAT_SYSTEM, messages), parseModelRef(models[0]!.ref).contextWindow)) {
+      try {
+        const compacted = (await callWithFallback(models, async (_model, ref, candidate) => compactContext({
+          summary: context.summary, turns: context.turns, window: parseModelRef(ref).contextWindow,
+          summarize: (prompt, compactSignal) => summarizeWith(candidate, prompt, compactSignal, { ref, observer, scope, signal }),
+          signal,
+        }), { ...deps.resilience, signal, ...(normalizeInHost && {
+          // 只在等待重试时传播取消原因；已失败的请求和共享重试逻辑的其他调用方保持原语义。
+          sleep: async (ms, retrySignal) => {
+            await (deps.resilience?.sleep ?? waitForRetry)(ms, retrySignal);
+            retrySignal?.throwIfAborted();
+          },
+        }) })).value;
+        // 独占提交压缩记录并切换宿主上下文；失败即无压缩（调用方抛版本冲突）。一次性调用仅在内存中过滤被覆盖轮次。
+        working = commitCompaction
+          ? await commitCompaction(compacted.coversTo, compacted.summary)
+          : { summary: compacted.summary, turns: context.turns.filter(turn => turn.begin > compacted.coversTo) };
+        reportProgress('上下文已压缩，重建请求');
+      } catch (error) {
+        // 取消必须原样传播；其他压缩失败不改上下文，仅提示后按原上下文继续（聊天调用自身的窗口守卫兜底）。
+        if (isSessionCancellation(signal, error)) throw error;
+        console.warn('上下文压缩失败，将按原上下文继续');
+      }
+      messages = toRequestMessages(working);
+    }
     const result = await callWithFallback(models, async (model, ref) => {
       let started = false;
       let receipt: TokenUsage | null = null;
       let response: Awaited<ReturnType<typeof generateText>>;
       try {
         reportProgress(`请求模型 ${ref} 生成回复`);
-        response = await generateText({ model: atGenerateBoundary(model, () => { started = true; }, usage => { receipt = usage; }), maxRetries: 0, system: FIXED_CHAT_SYSTEM, messages, abortSignal: signal });
+        response = await generateText({ model: atGenerateBoundary(model, () => { started = true; }, usage => { receipt = usage; }), maxRetries: 0, system: FIXED_CHAT_SYSTEM, messages, abortSignal: signal, allowSystemInMessages: true, maxOutputTokens: outputTokenLimitForEstimate(parseModelRef(ref).contextWindow, estimateChatInput(FIXED_CHAT_SYSTEM, messages)) });
       } catch (error) {
         if (started) scope.enqueue(observer, { ref, purpose: 'request', status: isSessionCancellation(signal, error) ? 'cancelled' : 'error', usage: receipt });
         try {

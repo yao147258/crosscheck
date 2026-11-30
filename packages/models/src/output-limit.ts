@@ -3,8 +3,8 @@ import { DEFAULT_CONTEXT_WINDOW } from './model-ref';
 
 /** 单次请求的输出上限封顶，取主流模型的最高档 */
 export const MAX_OUTPUT_TOKENS = 128_000;
-/** 估算误差与协议开销的预留 */
-const SAFETY_MARGIN = 1_024;
+/** 估算误差与协议开销的预留；压缩分段预算复用同一口径。 */
+export const SAFETY_MARGIN = 1_024;
 /** 可用输出低于此值时视为输入超出窗口 */
 const MIN_OUTPUT_TOKENS = 1_024;
 

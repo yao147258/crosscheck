@@ -531,3 +531,57 @@ it('审核参数保留项目路径并校验错误参数', async () => {
   expect(await dispatch(['review', 'cases', '--project', 'my project'], signal)).toMatchObject({ kind: 'review', args: { project: 'my project', view: 'cases' } });
   expect(await dispatch(['review', '--run', 'bad'], signal)).toMatchObject({ kind: 'log', code: 2 });
 });
+
+it('输入达到候选窗口 80% 时先压缩再发送，压缩调用按 compact 用途记账', async () => {
+  const { root } = await createProject();
+  const sessionId = randomUUID();
+  // 夹具项目四项统计很短；把窗口压小，使"固定系统指令+摘要+少量消息"就越过 80%。
+  await writeFile(path.join(root, 'user', '.crosscheck', 'config.yaml'), JSON.stringify({
+    models: { extractor: 'mock:x', planner: 'mock:m[4k]', executor: 'mock:e', reviewer: 'mock:r' },
+    providers: { mock: { type: 'openai', baseURL: 'https://example.invalid/v1', apiKey: 'fixture-key' } },
+  }));
+  // 4k 窗口下分段预算为负，4 条较旧消息逐条成段（恰好 4 次压缩调用）；脚本按序给出压缩响应与最终聊天回复。
+  const model = scriptedModel([...Array.from({ length: 4 }, () => ({ text: '压缩后的摘要' })), { text: '压缩后回答' }]);
+  const factories = { openai: () => model };
+  // 前 2 对（消息 0–3）每条 ~800 字符承担体量（合计越过 4k 窗口的 80% 触发线），其余对保持短内容。
+  const history = Array.from({ length: 12 }, (_, i) => ({ role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant', content: i < 4 ? `消息${i}${'长'.repeat(800)}` : `消息${i}` }));
+  const reply = await chatReply(root, history, '最新问题', { usageContext: { sessionId, warn: () => {} }, modelOptions: { env: {}, factories } }, new AbortController().signal);
+  expect(reply).toBe('压缩后回答');
+  // 压缩调用先于聊天调用；压缩提示词包含较旧消息，不含最近 4 对。
+  expect(model.doGenerateCalls.length).toBeGreaterThan(1);
+  const compactPrompt = JSON.stringify(model.doGenerateCalls[0]!.prompt);
+  expect(compactPrompt).toContain('消息0');
+  expect(compactPrompt).not.toContain('消息9'); // 最近 4 对（消息 4–11）保留
+  // SDK 把 system 参数固定为 prompt[0]，压缩摘要作为消息级 system 前置在其后。
+  expect(model.doGenerateCalls.at(-1)!.prompt[0]).toMatchObject({ role: 'system', content: FIXED_CHAT_SYSTEM });
+  expect(model.doGenerateCalls.at(-1)!.prompt[1]).toMatchObject({ role: 'system', content: expect.stringContaining('压缩后的摘要') });
+  // 用量：压缩事件 purpose 'compact'，聊天事件 purpose 'request'
+  const events = await usageEvents(root);
+  expect(events.find(event => event.purpose === 'compact')).toMatchObject({ command: 'chat', role: 'planner', configuredRef: 'mock:m[4k]' });
+  expect(events.find(event => event.purpose === 'request')).toMatchObject({ command: 'chat', role: 'planner', status: 'success' });
+});
+
+it('一次性调用不压缩：历史原样进入请求', async () => {
+  const { root } = await createProject();
+  await writeFile(path.join(root, 'user', '.crosscheck', 'config.yaml'), JSON.stringify({
+    models: { extractor: 'mock:x', planner: 'mock:m[4k]', executor: 'mock:e', reviewer: 'mock:r' },
+    providers: { mock: { type: 'openai', baseURL: 'https://example.invalid/v1', apiKey: 'fixture-key' } },
+  }));
+  const chat = scriptedModel([{ text: '原样回答' }]);
+  const history = Array.from({ length: 12 }, (_, i) => ({ role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant', content: `消息${i}` }));
+  await chatReply(root, history, '最新问题', { modelOptions: { env: {}, factories: { openai: () => chat } } }, new AbortController().signal);
+  // 固定系统指令 + 12 条历史 + 本轮输入；无压缩摘要前置。
+  expect(chat.doGenerateCalls[0]!.prompt).toHaveLength(14);
+});
+
+it('单条输入本身超窗口时不触发压缩，明确报错', async () => {
+  const { root } = await createProject();
+  await writeFile(path.join(root, 'user', '.crosscheck', 'config.yaml'), JSON.stringify({
+    models: { extractor: 'mock:x', planner: 'mock:m[4k]', executor: 'mock:e', reviewer: 'mock:r' },
+    providers: { mock: { type: 'openai', baseURL: 'https://example.invalid/v1', apiKey: 'fixture-key' } } }));
+  const model = scriptedModel([{ text: '不应调用' }]);
+  const huge = '长'.repeat(20_000); // 单条 ~20000 token > 4k 窗口硬性上限
+  await expect(chatReply(root, [], huge, { resilience: { retries: 0 }, modelOptions: { env: {}, factories: { openai: () => model } } }, new AbortController().signal))
+    .rejects.toThrow(/超出上下文窗口/);
+  expect(model.doGenerateCalls).toHaveLength(0);
+});
