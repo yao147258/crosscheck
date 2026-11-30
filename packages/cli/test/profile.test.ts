@@ -199,8 +199,8 @@ it('键名包含已知密钥时剔除该条目', async () => {
 it('脱敏导致画像结构非法时不写非法文件', async () => {
   const { root, artifacts } = await project(true);
   // fixture-key 是测试配置中的 API key；已知密钥替换后 reset 不再是合法名称。
-  // 注意不能把密钥放进 baseURL/healthcheck：裸字符串在合成步骤的原始输出校验阶段就会被
-  // 拒绝（HttpUrlSchema 对不可解析字符串直接抛错，见 core schema），走不到这里的清洗门禁。
+  // 密钥放进 baseURL/healthcheck 也走得到这里的清洗门禁：脱敏为 [REDACTED] 后
+  // HttpUrlSchema 在 safeParse 内安全失败（见 core schema），不崩溃，只按非法文件拒绝。
   const env: ScriptStep = { toolCalls: [{ name: 'finish', input: { 'environments.yaml': { version: 1, environments: { local: { baseURL: 'http://localhost:3000', healthcheck: 'http://localhost:3000/health', reset: 'fixture-key' } } } } }] };
   const model = scriptedModel([EXPLORE, env, ...STEPS.slice(1)]);
   const logs: string[] = [];
