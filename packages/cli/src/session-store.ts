@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, open, readFile, readdir, realpath, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, readdir, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import { platform } from 'node:os';
 import path from 'node:path';
 import { stripVTControlCharacters, TextDecoder } from 'node:util';
@@ -24,7 +24,7 @@ export type SessionSnapshot = {
   readonly: boolean;
 };
 export type SessionListItem = Pick<SessionSnapshot, 'id' | 'revision' | 'createdAt' | 'updatedAt' | 'diagnostics' | 'readonly'>
-  & { preview: string };
+  & { preview: string; title: string | null };
 
 export class SessionStoreError extends Error {
   constructor(public readonly code: 'invalid-id' | 'invalid-entry' | 'conflict' | 'readonly' | 'unreadable', message: string, options?: ErrorOptions) {
@@ -127,6 +127,25 @@ function preview(input: string): string {
   return characters.join('');
 }
 
+// 标题文件与会话修订相互独立：损坏或缺失都按无标题处理，不影响会话记录本身。
+const titleFilename = 'title.json';
+const titleLimit = 64;
+
+function validTitle(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const characters = [...value.trim()];
+  if (!characters.length || characters.length > titleLimit) return false;
+  // 标题进入终端界面：控制与格式字符一律拒绝，不尝试转义改写。
+  return !characters.some(character => /\p{Cc}|\p{Cf}/u.test(character));
+}
+
+function parseTitle(text: string): string | null {
+  try {
+    const record: unknown = JSON.parse(text);
+    return object(record) && onlyFields(record, ['title']) && validTitle(record.title) ? record.title.trim() : null;
+  } catch { return null; }
+}
+
 function emptySnapshot(id: string): SessionSnapshot {
   return { id, revision: 0, createdAt: null, updatedAt: null, entries: [],
     effective: { summary: null, turns: [] }, unfinishedBegins: [], diagnostics: [], readonly: false };
@@ -175,6 +194,8 @@ async function readSession(location: Location, id: string): Promise<SessionSnaps
   let staging = false;
   for (const name of names) {
     if (name.endsWith('.tmp') && uuid.test(name.slice(0, -4))) { staging = true; continue; }
+    // 标题是修订链之外的旁路文件，不参与重放校验。
+    if (name === titleFilename) continue;
     const match = /^([1-9]\d*)\.json$/.exec(name);
     const revision = Number(match?.[1]);
     if (Number.isSafeInteger(revision)) revisions.push(revision);
@@ -309,9 +330,41 @@ export class SessionStore {
       if (snapshot === null) continue;
       const { revision, createdAt, updatedAt, entries, diagnostics, readonly } = snapshot;
       const first = entries[0];
-      items.push({ id, revision, createdAt, updatedAt, diagnostics, readonly, preview: first?.kind === 'begin' ? preview(first.input) : '' });
+      const title = await this.title(id);
+      items.push({ id, revision, createdAt, updatedAt, diagnostics, readonly, title, preview: first?.kind === 'begin' ? preview(first.input) : '' });
     }
     return items.sort((left, right) => (right.updatedAt ?? '').localeCompare(left.updatedAt ?? '') || left.id.localeCompare(right.id));
+  }
+
+  /** 读取会话短标题；文件缺失、损坏或格式无效时返回 null，不抛错。 */
+  async title(id: string): Promise<string | null> {
+    const canonical = canonicalId(id);
+    const location = await this.locate();
+    let text: string;
+    try {
+      text = await readFile(path.join(location.directory, canonical, titleFilename), 'utf8');
+    } catch (error) {
+      if (hasCode(error, 'ENOENT')) return null;
+      throw error;
+    }
+    return parseTitle(text);
+  }
+
+  /** 覆盖保存会话短标题；标题经校验后以临时文件原子替换，0600 权限。 */
+  async saveTitle(id: string, title: string): Promise<void> {
+    const canonical = canonicalId(id);
+    if (!validTitle(title)) throw new SessionStoreError('invalid-entry', '会话标题格式无效');
+    const location = await this.locate();
+    const directory = path.join(location.directory, canonical);
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const temporary = path.join(directory, `${randomUUID()}.tmp`);
+    await writeFile(temporary, JSON.stringify({ title: title.trim() }), { mode: 0o600 });
+    try {
+      await rename(temporary, path.join(directory, titleFilename));
+    } catch (error) {
+      await unlink(temporary).catch(() => undefined);
+      throw error;
+    }
   }
 
   async append(id: string, revision: number, entry: SessionEntry, warn?: (message: string) => void): Promise<SessionSnapshot> {

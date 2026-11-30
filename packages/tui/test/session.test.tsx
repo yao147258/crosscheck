@@ -6,7 +6,7 @@ import { createSlashDispatcher, sessionCommand, sessionSlashCommands, tokenizeCo
 import * as tui from '../src/index';
 import { scriptedModel } from '../../agent/src/testing/scripted-model';
 import { createUsageObserver, projectUsageLocation, readUsage } from '../../models/src/usage-ledger';
-import { writeFile } from 'node:fs/promises';
+import { readdir, writeFile } from 'node:fs/promises';
 import { SessionStore } from '../../cli/src/session-store';
 import { FIXED_CHAT_SYSTEM } from '../../cli/src/chat-context';
 import * as fs from 'node:fs/promises';
@@ -649,7 +649,7 @@ it('启动会话在聊天和模型命令后刷新用量，跨项目命令不混�
   const target = await projectWithApprovedProfiles();
   const home = path.join(root, 'user');
   const prompt = '会话提示词不得写入账本';
-  const model = scriptedModel([{ text: '真实会话回复', usage: { cacheRead: 0 } }, { toolCalls: [{ name: 'finish', input: { markdown: '# 当前项目笔记' } }] }, { toolCalls: [{ name: 'finish', input: { markdown: '# 目标项目笔记' } }] }]);
+  const model = scriptedModel([{ text: '真实会话回复', usage: { cacheRead: 0 } }, { text: '会话主题标题' }, { toolCalls: [{ name: 'finish', input: { markdown: '# 当前项目笔记' } }] }, { toolCalls: [{ name: 'finish', input: { markdown: '# 目标项目笔记' } }] }]);
   const run = vi.spyOn(tui, 'runSession').mockResolvedValue(0);
   try {
     await sessionCommand({ command: 'session', project: root, open: false }, () => {}, { userConfigHome: home, session: { isTTY: true }, modelOptions: { env: {}, factories: { openai: () => model } } });
@@ -661,19 +661,20 @@ it('启动会话在聊天和模型命令后刷新用量，跨项目命令不混�
     await waitFor(() => Boolean(id()) && frame(ui).includes('调用 0'));
     const oldId = id()!;
     send(prompt);
-    await waitFor(() => frame(ui).includes('真实会话回复') && frame(ui).includes('调用 1'));
+    await waitFor(() => frame(ui).includes('真实会话回复') && frame(ui).includes('调用 2'));
     send('/init');
-    await waitFor(() => frame(ui).includes('退出码 0') && frame(ui).includes('调用 2'));
+    await waitFor(() => frame(ui).includes('退出码 0') && frame(ui).includes('调用 3'));
     send(`/init --project "${target.root}"`);
     await waitFor(() => (frame(ui).match(/退出码 0/g) ?? []).length === 2 && !frame(ui).includes('Ctrl+C 中断'));
-    expect(frame(ui)).toContain('调用 2');
+    expect(frame(ui)).toContain('调用 3');
     expect((await readUsage({ project: target.root, home, sessionId: oldId })).total.calls).toBe(1);
     const { directory } = await projectUsageLocation(root, home);
     const contents = await Promise.all((await fs.readdir(directory)).map(file => fs.readFile(path.join(directory, file), 'utf8')));
     const events = contents.map(text => JSON.parse(text));
+    // 会话提示词进入聊天请求与标题请求各一次；跨项目 init 的笔记不包含它。
     const chatCalls = model.doGenerateCalls.filter(call => JSON.stringify(call.prompt).includes(prompt)).length;
-    expect(chatCalls).toBe(1);
-    expect(events.filter(event => event.command === 'chat')).toEqual([expect.objectContaining({
+    expect(chatCalls).toBe(2);
+    expect(events.filter(event => event.command === 'chat' && event.purpose === 'request')).toEqual([expect.objectContaining({
       sessionId: oldId, status: 'success', price: null, cost: null,
       usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: null },
     })]);
@@ -681,7 +682,7 @@ it('启动会话在聊天和模型命令后刷新用量，跨项目命令不混�
     for (const privateText of ['fixture-key', prompt, '真实会话回复']) expect(contents.join('\n')).not.toContain(privateText);
     send('/clear');
     await waitFor(() => frame(ui).includes('已清空对话历史') && frame(ui).includes('调用 0') && Boolean(id()) && id() !== oldId);
-    expect((await readUsage({ project: root, home })).total.calls).toBe(2);
+    expect((await readUsage({ project: root, home })).total.calls).toBe(3);
     expect((await readUsage({ project: root, home, sessionId: id()! })).total.calls).toBe(0);
   } finally { run.mockRestore(); }
 });
@@ -696,7 +697,7 @@ it('账本写入告警在操作结束后仍可见，恢复可读也不把缺失�
     if (blocked && args[0] === directory) throw new Error('用量目录不可写');
     return originalMkdir(...args);
   }) as typeof fs.mkdir);
-  const model = scriptedModel([{ text: '未丢失的回复' }, { toolCalls: [{ name: 'finish', input: { markdown: '# 告警后仍保存' } }] }]);
+  const model = scriptedModel([{ text: '未丢失的回复' }, { text: '告警测试标题' }, { toolCalls: [{ name: 'finish', input: { markdown: '# 告警后仍保存' } }] }]);
   const run = vi.spyOn(tui, 'runSession').mockResolvedValue(0);
   try {
     await sessionCommand({ command: 'session', project: root, open: false }, () => {}, { userConfigHome: home, session: { isTTY: true }, modelOptions: { env: {}, factories: { openai: () => model } } });
@@ -874,7 +875,7 @@ it('损坏配置下真实取消仍保留固定中断诊断', async () => {
 it('聊天 JSON 中未知鉴权值不会进入模型请求、历史或存档', async () => {
   const { root } = await createProject();
   const credentials = '{"aUtHoRiZaTiOn":"unknown-auth-test-value","nested":[{"COOKIE":["unknown-cookie-test-value"]}],"safe":"无敏感内容"}';
-  const model = scriptedModel([{ text: `回答：${credentials}` }, { text: '继续回答' }]);
+  const model = scriptedModel([{ text: `回答：${credentials}` }, { text: '脱敏测试标题' }, { text: '继续回答' }]);
   const { id, store, send, done } = await persistedSession(root, model);
   send(credentials); await done('回答：');
   send('继续对话'); await done('继续回答');
@@ -889,7 +890,7 @@ it('聊天 JSON 中未知鉴权值不会进入模型请求、历史或存档', a
 
 it('恢复替换 ID、界面、有效上下文和用量，不重放失败聊天或命令', async () => {
   const { root } = await createProject();
-  const model = scriptedModel([{ text: '答复 fixture-key {"password":"输出秘密"}' }, { error: new Error('模拟失败') }, { text: '恢复后回答' }]);
+  const model = scriptedModel([{ text: '答复 fixture-key {"password":"输出秘密"}' }, { text: '恢复测试标题' }, { error: new Error('模拟失败') }, { text: '恢复后回答' }]);
   const { ui, id, home, store, send, done } = await persistedSession(root, model);
   const oldId = id()!;
   send('问题 fixture-key {"password":"输入秘密"} https://example.test/?token=url-secret');
@@ -912,17 +913,17 @@ it('恢复替换 ID、界面、有效上下文和用量，不重放失败聊天�
   send('/resume invalid'); await done('退出码 2');
   expect(id()).toBe(fresh);
   expect(await store.load(fresh)).toBeNull();
-  send(`/resume ${oldId}`); await done('调用 2');
+  send(`/resume ${oldId}`); await done('调用 3');
   expect(id()).toBe(oldId);
   expect(frame(ui)).toContain('模拟失败');
   expect(frame(ui)).not.toContain('已清空对话历史');
-  expect(model.doGenerateCalls).toHaveLength(2);
+  expect(model.doGenerateCalls).toHaveLength(3);
   expect(await store.load(oldId)).toEqual(original);
   send('新问题'); await done('恢复后回答');
-  const prompt = model.doGenerateCalls[2]!.prompt;
+  const prompt = model.doGenerateCalls[3]!.prompt;
   expect(prompt.slice(1, 3).map(message => message.content)).toEqual(original!.effective.turns.map(turn => [{ type: 'text', text: turn.content }]));
   expect(JSON.stringify(prompt)).not.toMatch(/失败问题|\/status/);
-  expect((await readUsage({ project: root, home, sessionId: oldId })).total.calls).toBe(3);
+  expect((await readUsage({ project: root, home, sessionId: oldId })).total.calls).toBe(4);
 });
 
 it('交互会话触发压缩：finish 时序提交 compact 记录，恢复后沿用压缩后上下文', async () => {
@@ -934,9 +935,10 @@ it('交互会话触发压缩：finish 时序提交 compact 记录，恢复后沿
     models: { extractor: 'mock:x', planner: 'mock:m[16k]', executor: 'mock:e', reviewer: 'mock:r' },
     providers: { mock: { type: 'openai', baseURL: 'https://example.invalid/v1', apiKey: 'fixture-key' } },
   }));
-  // 脚本按序：第 1–5 轮回复、第 6 轮压缩响应与回复、finish 后的衔接轮回复、恢复后的回复。
+  // 脚本按序：第 1 轮回复、其标题、第 2–5 轮回复、第 6 轮压缩响应与回复、finish 后的衔接轮回复、恢复后的回复。
+  // 仅第一轮成功聊天后生成标题；已有标题的后续轮次不再调用。
   const model = scriptedModel([
-    { text: '回答1' }, { text: '回答2' }, { text: '回答3' }, { text: '回答4' }, { text: '回答5' },
+    { text: '回答1' }, { text: '压缩测试标题' }, { text: '回答2' }, { text: '回答3' }, { text: '回答4' }, { text: '回答5' },
     { text: '压缩后的摘要' }, { text: '压缩后回答' }, { text: '衔接回答' }, { text: '恢复后回答' },
   ]);
   const { ui, id, store, send, done } = await persistedSession(root, model);
@@ -947,7 +949,7 @@ it('交互会话触发压缩：finish 时序提交 compact 记录，恢复后沿
   send('第四轮问题'); await done('回答4');
   send('第五轮问题'); await done('回答5');
   // 本轮尚未触发压缩：估算未达 16k 窗口的 80%。
-  expect(model.doGenerateCalls).toHaveLength(5);
+  expect(model.doGenerateCalls).toHaveLength(6);
   send(`第六轮 ${'长'.repeat(11700)}`);
   await done('压缩后回答');
   // compact 记录在 finish 时序内持久化：先落 end 再落 compact，压缩边界覆盖第一轮。
@@ -960,13 +962,13 @@ it('交互会话触发压缩：finish 时序提交 compact 记录，恢复后沿
   // 第 2–6 轮的消息对保留（每对 user/assistant 共用 begin），第一轮被覆盖。
   expect(archived?.effective.turns.map(turn => turn.begin)).toEqual([3, 3, 5, 5, 7, 7, 9, 9, 11, 11]);
   // 本轮请求已按压缩后上下文发送：摘要前置为消息级 system，被覆盖的第一轮不再出现。
-  const compactedCall = model.doGenerateCalls[6]!;
+  const compactedCall = model.doGenerateCalls[7]!;
   expect(compactedCall.prompt[0]).toMatchObject({ role: 'system', content: FIXED_CHAT_SYSTEM });
   expect(compactedCall.prompt[1]).toMatchObject({ role: 'system', content: expect.stringContaining('压缩后的摘要') });
   expect(JSON.stringify(compactedCall.prompt)).not.toContain('第一轮');
   // finish 后宿主 state 已切换：衔接轮直接使用压缩后上下文（含刚提交的第六轮消息对）。
   send('衔接轮问题'); await done('衔接回答');
-  const followUpCall = model.doGenerateCalls[7]!;
+  const followUpCall = model.doGenerateCalls[8]!;
   expect(followUpCall.prompt[1]).toMatchObject({ role: 'system', content: expect.stringContaining('压缩后的摘要') });
   const followUpPrompt = JSON.stringify(followUpCall.prompt);
   expect(followUpPrompt).not.toContain('第一轮');
@@ -978,7 +980,7 @@ it('交互会话触发压缩：finish 时序提交 compact 记录，恢复后沿
   // 恢复完成 = 清空提示消失且 busy 结束（setMessages 先于收尾，须同时满足才能继续输入）。
   await waitFor(() => !frame(ui).includes('已清空对话历史') && !frame(ui).includes('Ctrl+C 中断'));
   send('第七轮问题'); await done('恢复后回答');
-  const resumedCall = model.doGenerateCalls[8]!;
+  const resumedCall = model.doGenerateCalls[9]!;
   expect(resumedCall.prompt[0]).toMatchObject({ role: 'system', content: FIXED_CHAT_SYSTEM });
   expect(resumedCall.prompt[1]).toMatchObject({ role: 'system', content: expect.stringContaining('压缩后的摘要') });
   const resumedPrompt = JSON.stringify(resumedCall.prompt);
@@ -1091,7 +1093,7 @@ it('目标会话目录读取失败时保留当前 ID 和历史', async () => {
 
 it.each([['1.json', '无法读取会话修订 1'], ['12345678-1234-4123-8123-123456789abc.tmp', '发现未提交的暂存文件']])('拒绝只有 %s 的零修订会话，不替换 ID 或历史', async (filename, diagnostic) => {
   const { root } = await createProject();
-  const model = scriptedModel([{ text: '当前答复' }, { text: '继续答复' }]);
+  const model = scriptedModel([{ text: '当前答复' }, { text: '拒绝测试标题' }, { text: '继续答复' }]);
   const { ui, id, home, send, done } = await persistedSession(root, model);
   send('当前问题'); await done('当前答复');
   const current = id();
@@ -1105,12 +1107,12 @@ it.each([['1.json', '无法读取会话修订 1'], ['12345678-1234-4123-8123-123
   expect(id()).toBe(current);
   expect(frame(ui)).toContain('当前答复');
   send('继续聊天'); await done('继续答复');
-  expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain('当前问题');
+  expect(JSON.stringify(model.doGenerateCalls[2]!.prompt)).toContain('当前问题');
 });
 
 it('加载恢复期间取消不会切换 ID 或上下文', async () => {
   const { root } = await createProject();
-  const model = scriptedModel([{ text: '当前历史答复' }, { text: '取消后的答复' }]);
+  const model = scriptedModel([{ text: '当前历史答复' }, { text: '取消测试标题' }, { text: '取消后的答复' }]);
   const { ui, id, store, send, done } = await persistedSession(root, model);
   const target = '12345678-1234-4123-8123-123456789abc';
   await store.append(target, 0, { kind: 'begin', operation: 'chat', input: '目标历史' });
@@ -1129,13 +1131,13 @@ it('加载恢复期间取消不会切换 ID 或上下文', async () => {
     expect(id()).toBe(current);
     expect(frame(ui)).not.toContain('目标历史');
     send('下一轮'); await done('取消后的答复');
-    expect(JSON.stringify(model.doGenerateCalls[1]?.prompt)).toContain('当前历史问题');
+    expect(JSON.stringify(model.doGenerateCalls[2]?.prompt)).toContain('当前历史问题');
   } finally { release.resolve(); load.mockRestore(); }
 });
 
 it('开始保存遇到版本冲突时不调用模型，重新恢复后可继续', async () => {
   const { root } = await createProject();
-  const model = scriptedModel([{ text: '恢复后的答复' }]);
+  const model = scriptedModel([{ text: '恢复后的答复' }, { text: '冲突测试标题' }]);
   const { id, store, send, done } = await persistedSession(root, model);
   const current = id()!;
   await store.append(current, 0, { kind: 'begin', operation: 'slash', input: '/外部进程操作' });
@@ -1144,13 +1146,14 @@ it('开始保存遇到版本冲突时不调用模型，重新恢复后可继续'
   expect((await store.load(current))?.revision).toBe(1);
   send(`/resume ${current}`); await done('操作未完成');
   send('继续聊天'); await done('恢复后的答复');
-  expect(model.doGenerateCalls).toHaveLength(1);
+  // 聊天一次加标题生成一次。
+  expect(model.doGenerateCalls).toHaveLength(2);
   expect((await store.load(current))?.revision).toBe(3);
 });
 
 it('结束保存失败仍显示回复但不推进上下文，也不重试模型', async () => {
   const { root } = await createProject();
-  const model = scriptedModel([{ text: '已完成但未保存' }, { text: '第二个答复' }]);
+  const model = scriptedModel([{ text: '已完成但未保存' }, { text: '第二个答复' }, { text: '保存失败测试标题' }]);
   const { ui, id, store, send, done } = await persistedSession(root, model);
   const original = SessionStore.prototype.append;
   const append = vi.spyOn(SessionStore.prototype, 'append').mockImplementation(function (this: SessionStore, ...args: Parameters<SessionStore['append']>) {
@@ -1162,7 +1165,8 @@ it('结束保存失败仍显示回复但不推进上下文，也不重试模型'
     expect(frame(ui)).toContain('已完成但未保存');
     expect((await store.load(id()!))?.effective.turns).toEqual([]);
     send('下一轮'); await done('第二个答复');
-    expect(model.doGenerateCalls).toHaveLength(2);
+    // 第二轮保存成功后才生成标题：两次聊天加一次标题。
+    expect(model.doGenerateCalls).toHaveLength(3);
     expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).not.toContain('未保存的问题');
   } finally { append.mockRestore(); }
 });
@@ -1216,13 +1220,14 @@ it.each([
   }
   current.send('下一轮问题');
   await current.done('聊天历史命中当前配置密钥');
-  expect(model.doGenerateCalls).toHaveLength(1);
+  // 第一轮聊天加标题生成；密钥拒绝轮不调用模型。
+  expect(model.doGenerateCalls).toHaveLength(2);
   const after = await current.store.load(oldId);
   expect(after?.entries.slice(0, 2)).toEqual(original?.entries);
   expect(after?.effective.turns).toEqual(original?.effective.turns);
   expect(after?.entries.at(-1)).toMatchObject({ status: 'error', output: expect.stringContaining('聊天历史命中当前配置密钥') });
   expect(after?.entries.at(-1)?.kind === 'end' && after.entries.at(-1)).not.toHaveProperty('reply');
-  expect((await readUsage({ project: root, home: userHome, sessionId: oldId })).total.calls).toBe(1);
+  expect((await readUsage({ project: root, home: userHome, sessionId: oldId })).total.calls).toBe(2);
 });
 
 it.each([false, true])('聊天取消与请求异常重叠时账本和归档结局一致（真实取消：%s）', async cancelled => {
@@ -1537,7 +1542,9 @@ it.each(['聊天', 'init'] as const)('%s 已确定结果后，账本屏障中的
     if (args[0] === directory) { entered.resolve(); await release.promise; }
     return originalMkdir(...args);
   }) as typeof fs.mkdir);
-  const model = kind === '聊天' ? scriptedModel([{ text: '已生成的答案' }]) : scriptedModel([{ toolCalls: [{ name: 'finish', input: { markdown: '# 已保存的笔记' } }] }]);
+  const model = kind === '聊天'
+    ? scriptedModel([{ text: '已生成的答案' }, { text: '屏障测试标题' }])
+    : scriptedModel([{ toolCalls: [{ name: 'finish', input: { markdown: '# 已保存的笔记' } }] }]);
   const run = vi.spyOn(tui, 'runSession').mockResolvedValue(0);
   try {
     await sessionCommand({ command: 'session', project: root, open: false }, () => {}, { userConfigHome: home, session: { isTTY: true }, modelOptions: { env: {}, factories: { openai: () => model } } });
@@ -1553,10 +1560,11 @@ it.each(['聊天', 'init'] as const)('%s 已确定结果后，账本屏障中的
     expect(archived?.entries.at(-1)).toMatchObject({ kind: 'end', status: 'success' });
     ui.stdin.write('\u0003');
     release.resolve();
-    await waitFor(() => frame(ui).includes('调用 1') && !frame(ui).includes('Ctrl+C 中断'));
+    // 聊天场景账本含标题调用（调用 2），init 场景只有业务调用（调用 1）。
+    await waitFor(() => frame(ui).includes(kind === '聊天' ? '调用 2' : '调用 1') && !frame(ui).includes('Ctrl+C 中断'));
     expect(frame(ui)).not.toContain('操作已中断');
     expect(frame(ui)).toContain(kind === '聊天' ? '已生成的答案' : '退出码 0');
-    expect(model.doGenerateCalls).toHaveLength(1);
+    expect(model.doGenerateCalls).toHaveLength(kind === '聊天' ? 2 : 1);
   } finally { release.resolve(); mkdir.mockRestore(); run.mockRestore(); }
 });
 
@@ -1662,6 +1670,36 @@ it('/resume 交互选择打开时输入其他内容会关闭候选', async () =>
   expect(runSlashCommand).toHaveBeenCalledTimes(1);
 });
 
+async function usageEvents(project: string, home: string) {
+  const { directory } = await projectUsageLocation(project, home);
+  const files = await readdir(directory).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+  return Promise.all(files.map(async file => JSON.parse(await fs.readFile(path.join(directory, file), 'utf8'))));
+}
+
+it('首次成功聊天后生成会话标题并计入用量账本', async () => {
+  const { root } = await createProject();
+  const model = scriptedModel([{ text: '回答：按页面断言验证' }, { text: '登录页面验证' }]);
+  const { id, home, store, send, done } = await persistedSession(root, model);
+  send('登录页面怎么验证'); await done('回答：按页面断言验证');
+  expect(await store.title(id()!)).toBe('登录页面验证');
+  // 标题调用按用途 title 入账，与会话聊天分开。
+  const events = await usageEvents(root, home);
+  expect(events.find(event => event.purpose === 'title')).toMatchObject({ sessionId: id()!, command: 'chat', role: 'planner', status: 'success' });
+});
+
+it('标题生成失败静默回退预览，下一轮成功聊天后重试', async () => {
+  const { root } = await createProject();
+  const model = scriptedModel([{ text: '回答1' }, { error: new Error('标题模型故障') }, { text: '回答2' }, { text: '第二轮标题' }]);
+  const { id, store, send, done } = await persistedSession(root, model);
+  send('第一问'); await done('回答1');
+  // 失败不写标题、界面不报错（done 已断言正常显示），会话继续可用。
+  expect(await store.title(id()!)).toBeNull();
+  send('第二问'); await done('回答2');
+  expect(await store.title(id()!)).toBe('第二轮标题');
+  // 脚本恰好按序消耗：两次聊天 + 两次标题尝试。
+  expect(model.doGenerateCalls).toHaveLength(4);
+});
+
 const inputOptions = (chatReply?: RunSessionOptions['chatReply']): RunSessionOptions => ({ ...noUsage, tokenize: text => [text], runSlashCommand: async () => ({ kind: 'exit' }), resolveReview: async () => { throw new Error('unused'); }, chatReply: chatReply ?? (async () => '') });
 
 it('左右方向键在输入框内移动光标，输入发生在光标处', async () => {
@@ -1698,4 +1736,26 @@ it('光标移动到边界时钳制，不改变输入内容', async () => {
   await waitFor(() => frame(ui).includes('> ok'));
   ui.stdin.write(KEYS.right); ui.stdin.write(KEYS.right); ui.stdin.write('!');
   await waitFor(() => frame(ui).includes('> ok!'));
+});
+
+it('Home 与 End 把光标跳到输入行首或行尾，输入落在对应位置', async () => {
+  const ui = render(<SessionApp options={inputOptions()} />);
+  await mounted();
+  ui.stdin.write('abcd');
+  await waitFor(() => frame(ui).includes('> abcd'));
+  // ←← 移到中段后按 Home 回到行首：输入 X 落在最前。
+  ui.stdin.write(KEYS.left); ui.stdin.write(KEYS.left); ui.stdin.write(KEYS.home); ui.stdin.write('X');
+  await waitFor(() => frame(ui).includes('> Xabcd'));
+  // End 跳到行尾：输入 Y 落在最后。
+  ui.stdin.write(KEYS.end); ui.stdin.write('Y');
+  await waitFor(() => frame(ui).includes('> XabcdY'));
+});
+
+it('空输入按 Home 与 End 不改变内容，输入仍正常落在末尾', async () => {
+  const ui = render(<SessionApp options={inputOptions()} />);
+  await mounted();
+  ui.stdin.write(KEYS.home); ui.stdin.write(KEYS.end); ui.stdin.write('ok');
+  await waitFor(() => frame(ui).includes('> ok'));
+  ui.stdin.write(KEYS.home); ui.stdin.write('!');
+  await waitFor(() => frame(ui).includes('> !ok'));
 });

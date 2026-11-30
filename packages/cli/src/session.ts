@@ -66,6 +66,17 @@ type SessionState = { currentId: string; project: string; revision?: number; rea
   /** 挂起压缩：本轮压缩已成功但尚未持久化，等 finish 成功追加 end 记录后由宿主提交。 */
   pendingCompaction?: { coversTo: number; summary: string } };
 
+/** 会话时间按 UTC+8 固定偏移显示为 `YYYY-MM-DD HH:mm`；无效或缺失返回“时间未知”。 */
+export function formatSessionTime(iso: string | null | undefined): string {
+  if (iso === undefined || iso === null) return '时间未知';
+  const time = new Date(iso).getTime();
+  if (!Number.isFinite(time)) return '时间未知';
+  // 不依赖本机时区：在时间戳上加 8 小时后按 UTC 分量取值，得到字面 UTC+8 时间。
+  const shifted = new Date(time + 8 * 60 * 60 * 1000);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}`;
+}
+
 function restoredMessages(snapshot: SessionSnapshot): ChatMessage[] {
   const messages: ChatMessage[] = [];
   const unfinished = new Set(snapshot.unfinishedBegins);
@@ -197,17 +208,19 @@ function createDispatcher(deps: CommandDependencies, session?: SessionState, usa
       const items = await store.list();
       signal.throwIfAborted();
       if (!items.length) return { kind: 'log', code: 0, lines: ['暂无历史会话'] };
+      // 会话标题优先于首条输入预览；标题是提炼的短句，预览是原始输入截断。
+      const displayText = (item: (typeof items)[number]) => item.title ?? item.preview;
       // 无参数 /resume 交给界面交互选择：候选按更新时间排序，不可恢复项标记 disabled 供界面跳过。
       if (resume) return { kind: 'picker', title: '选择要恢复的会话（↑/↓ 选择，Enter 恢复，Esc 取消）', items: items.map(item => ({
         id: item.id,
-        label: `${item.updatedAt ?? '时间未知'}${item.preview ? ` ${item.preview}` : ''}`,
+        label: `${formatSessionTime(item.updatedAt)}${displayText(item) ? ` ${displayText(item)}` : ''}`,
         badge: [item.id === session.currentId ? '当前' : undefined, item.readonly ? '只读' : undefined,
           item.diagnostics.length ? `诊断：${item.diagnostics.join('；')}` : undefined].filter(Boolean).join('，') || undefined,
         current: item.id === session.currentId,
         disabled: item.revision === 0,
       })) };
       const lines = ['启动项目的历史会话：'];
-      for (const item of items) lines.push(`${item.id} ${item.updatedAt ?? '时间未知'}${item.diagnostics.length ? `（${item.readonly ? '只读' : '诊断'}：${item.diagnostics.join('；')}）` : ''}${item.preview ? ` ${item.preview}` : ''}`);
+      for (const item of items) lines.push(`${item.id} ${formatSessionTime(item.updatedAt)}${item.diagnostics.length ? `（${item.readonly ? '只读' : '诊断'}：${item.diagnostics.join('；')}）` : ''}${displayText(item) ? ` ${displayText(item)}` : ''}`);
       return { kind: 'log', code: 0, lines };
     }
     if (tokens[0] === 'usage') {
@@ -455,6 +468,64 @@ async function generateChatReply(
   finally { if (!deps.usageObservationScope) await scope.flush(); }
 }
 
+// 标题生成是界面元数据的尽力维护：固定死线防止挂起拖住轮次收尾，不重试（下一轮成功聊天后自然重试）。
+const titleTimeoutMs = 15_000;
+const titleMaxOutputTokens = 64;
+const titlePrompt = '请根据以下对话生成一个不超过 10 个字的简短中文标题，概括对话主题。直接输出标题本身，不要引号、句号、前缀或任何解释。';
+
+/** 提取模型输出的第一行非空内容并去掉包裹引号；超过 64 码点截断。 */
+function extractTitle(text: string): string {
+  const line = text.split('\n').map(candidate => candidate.trim()).find(candidate => candidate.length > 0) ?? '';
+  const stripped = line.replace(/^["'“”「『]+|["'“”」』]+$/gu, '');
+  return [...stripped].slice(0, 64).join('');
+}
+
+/** 标题提示词的对话文本：最近几轮各截 400 码点，剥离快照块（第二个空行段之后的内容）。 */
+function transcriptForTitle(turns: readonly ContextTurn[]): string | null {
+  const recent = turns.slice(-6);
+  if (!recent.length) return null;
+  return recent.map(turn => {
+    const body = (turn.content.split('\n\n')[0] ?? turn.content).slice(0, 400);
+    return `${turn.role === 'user' ? '用户' : '助手'}：${body}`;
+  }).join('\n');
+}
+
+/** commitChat 时序内的会话标题生成：尚无标题时用最近几轮脱敏对话做一次小型模型调用；失败静默回退预览。 */
+async function generateSessionTitle(store: SessionStore, state: SessionState, deps: CommandDependencies): Promise<void> {
+  if (await store.title(state.currentId) !== null) return;
+  const artifacts = new ArtifactStore(state.project);
+  const { config, redactor, deps: modelDeps } = await loadModelContext(artifacts, deps);
+  const transcript = transcriptForTitle(state.context.turns);
+  if (transcript === null) return;
+  // 历史命中当前配置密钥时不调用模型，与聊天请求同一防线。
+  if (redactor.containsKnownSecret(transcript)) return;
+  const sessionDeps = withSessionUsageContext(deps, state.currentId, () => {});
+  const observer = createCommandUsageObserver(state.project, 'chat', 'planner', config.pricing, sessionDeps, () => {});
+  const scope = deps.usageObservationScope ?? createUsageObservationScope();
+  try {
+    const models = resolveModels(config, 'planner', modelDeps, () => {});
+    const signal = AbortSignal.timeout(titleTimeoutMs);
+    const result = await callWithFallback(models, async (model, ref) => {
+      let started = false;
+      let receipt: TokenUsage | null = null;
+      try {
+        const response = await generateText({ model: atGenerateBoundary(model, () => { started = true; }, usage => { receipt = usage; }),
+          maxRetries: 0, prompt: `${titlePrompt}\n\n${transcript}`, abortSignal: signal, maxOutputTokens: titleMaxOutputTokens });
+        if (started) scope.enqueue(observer, { ref, purpose: 'title', status: 'success', usage: receipt });
+        return response.text;
+      } catch (error) {
+        if (started) scope.enqueue(observer, { ref, purpose: 'title', status: 'error', usage: receipt });
+        throw error;
+      }
+    }, { ...deps.resilience, retries: 0, signal });
+    const title = extractTitle(result.value);
+    if (title) await store.saveTitle(state.currentId, title);
+  } catch { /* 标题生成失败静默：界面不提示，列表回退首条输入预览，下一轮成功聊天后重试。 */ }
+  finally {
+    if (!deps.usageObservationScope) { try { await scope.flush(); } catch { /* 记账失败同样静默。 */ } }
+  }
+}
+
 export async function sessionCommand(args: CliArgs, log: (s: string) => void, deps: CommandDependencies, signal?: AbortSignal): Promise<number> {
   if (!(deps.session?.isTTY ?? Boolean(process.stdin.isTTY && process.stdout.isTTY))) {
     log('交互会话需要交互式终端（stdin 与 stdout 都必须是 TTY）');
@@ -465,12 +536,14 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
   const usage = sessionUsage(state, deps);
   const chatConfigs: ChatConfigSnapshots = new WeakMap();
   // TUI 在业务结果提交成功后调用；消息对带快照块进入宿主有效上下文。
+  // 标题生成在同一时序内等待完成（TUI await commitChat）：返回值保证不 reject。
   const commitChat = (input: string, snapshot: string | undefined, reply: string) => {
     const begin = state.lastChatBegin;
     if (begin === undefined) return;
     state.context = { ...state.context, turns: [...state.context.turns,
       { role: 'user', content: wrapSnapshot(input, snapshot), begin },
       { role: 'assistant', content: reply, begin }] };
+    return generateSessionTitle(store, state, deps);
   };
   // 压缩成功时仅登记挂起压缩；compact 记录与上下文切换延迟到 persistence.finish 成功归档后提交。
   const suspendCompaction = (coversTo: number, summary: string) => {

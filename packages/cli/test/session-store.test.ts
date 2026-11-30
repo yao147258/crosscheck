@@ -415,6 +415,50 @@ describe('SessionStore', () => {
       .rejects.toThrow('会话记录格式无效');
   });
 
+  it('标题保存与读取往返，缺失时返回 null', async () => {
+    expect(await store.title(id)).toBeNull();
+    await store.append(id, 0, begin);
+    await store.saveTitle(id, '登录页面验证');
+    expect(await store.title(id)).toBe('登录页面验证');
+    // 覆盖写入更新标题
+    await store.saveTitle(id, '新标题');
+    expect(await store.title(id)).toBe('新标题');
+  });
+
+  it('标题文件以 0600 权限落盘', async () => {
+    await store.append(id, 0, begin);
+    await store.saveTitle(id, '权限测试');
+    if (process.platform === 'win32') return; // Windows 无 POSIX 权限语义
+    const stat = await fs.stat(path.join(await sessionDirectory(), 'title.json'));
+    expect(stat.mode & 0o777).toBe(0o600);
+  });
+
+  it('title.json 不影响会话读取，列表携带标题', async () => {
+    await store.append(id, 0, begin);
+    await store.saveTitle(id, '短标题');
+    const restored = await store.load(id);
+    expect(restored).toMatchObject({ revision: 1, readonly: false, diagnostics: [] });
+    expect((await store.list())[0]).toMatchObject({ id, title: '短标题', preview: '你好' });
+  });
+
+  it('损坏或格式无效的标题文件按无标题处理，不影响会话', async () => {
+    await store.append(id, 0, begin);
+    const directory = await sessionDirectory();
+    for (const content of ['{', '{"title":""}', '{"title":"带\\n换行"}', '{"title":"超' + '长'.repeat(64) + '"}', '{"title":42}']) {
+      await writeFile(path.join(directory, 'title.json'), content);
+      expect(await store.title(id)).toBeNull();
+      expect((await store.list())[0]?.title).toBeNull();
+    }
+    expect(await store.load(id)).toMatchObject({ revision: 1, readonly: false, diagnostics: [] });
+  });
+
+  it('saveTitle 拒绝空标题与含控制字符的标题', async () => {
+    await store.append(id, 0, begin);
+    await expect(store.saveTitle(id, '   ')).rejects.toMatchObject({ code: 'invalid-entry' });
+    await expect(store.saveTitle(id, '带\u001b[31m颜色')).rejects.toMatchObject({ code: 'invalid-entry' });
+    await expect(store.saveTitle(id, '带‮覆盖')).rejects.toMatchObject({ code: 'invalid-entry' });
+  });
+
   it('compact 记录校验：coversTo 越界与空摘要在追加时被拒绝', async () => {
     await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '问', snapshot: '{}' });
     await store.append(id, 1, { kind: 'end', begin: 1, status: 'success', output: '答', reply: '答' });

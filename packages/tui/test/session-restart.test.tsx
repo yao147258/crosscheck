@@ -24,7 +24,7 @@ afterEach(async () => {
 
 it('重新启动交互宿主后只读恢复历史和原用量 ID，下一轮继续原上下文', async () => {
   const { root, userHome } = await createProject();
-  const beforeRestart = scriptedModel([{ text: '第一轮回答' }]);
+  const beforeRestart = scriptedModel([{ text: '第一轮回答' }, { text: '重启测试标题' }]);
   const afterRestart = scriptedModel([{ text: '恢复后的回答' }]);
   const launch = vi.spyOn(tui, 'runSession').mockResolvedValue(0);
   const loadStatus = vi.spyOn(tui, 'loadStatus');
@@ -54,7 +54,7 @@ it('重新启动交互宿主后只读恢复历史和原用量 ID，下一轮继�
   expect(loadStatus).toHaveBeenCalledTimes(1);
   const original = await store.load(originalId);
   expect(original?.revision).toBe(4);
-  expect((await readUsage({ project: root, home: userHome, sessionId: originalId })).total.calls).toBe(1);
+  expect((await readUsage({ project: root, home: userHome, sessionId: originalId })).total.calls).toBe(2);
   first.send('/exit');
   await waitFor(() => exit.mock.calls.length === 1);
   first.ui.unmount();
@@ -64,7 +64,7 @@ it('重新启动交互宿主后只读恢复历史和原用量 ID，下一轮继�
   expect(freshId).not.toBe(originalId);
   expect(second.frame()).not.toContain('第一轮回答');
   second.send(`/resume ${originalId}`);
-  await second.idle('调用 1');
+  await second.idle('调用 2');
   expect(second.id()).toBe(originalId);
   expect(loadStatus).toHaveBeenCalledTimes(1);
   expect(second.frame()).toContain('第一轮回答');
@@ -72,7 +72,7 @@ it('重新启动交互宿主后只读恢复历史和原用量 ID，下一轮继�
   expect(afterRestart.doGenerateCalls).toHaveLength(0);
   expect(await store.load(originalId)).toEqual(original);
   expect(await store.load(freshId)).toBeNull();
-  expect((await readUsage({ project: root, home: userHome, sessionId: originalId })).total.calls).toBe(1);
+  expect((await readUsage({ project: root, home: userHome, sessionId: originalId })).total.calls).toBe(2);
 
   second.send('恢复后的问题');
   await second.idle('恢复后的回答');
@@ -83,7 +83,7 @@ it('重新启动交互宿主后只读恢复历史和原用量 ID，下一轮继�
     resumed!.effective.turns.slice(0, 2).map(turn => [{ type: 'text', text: turn.content }]));
   expect(JSON.stringify(afterRestart.doGenerateCalls[0]!.prompt.at(-1))).toContain('恢复后的问题');
   expect(JSON.stringify(afterRestart.doGenerateCalls[0]!.prompt.at(-1))).toContain('<project-snapshot>');
-  expect((await readUsage({ project: root, home: userHome, sessionId: originalId })).total.calls).toBe(2);
+  expect((await readUsage({ project: root, home: userHome, sessionId: originalId })).total.calls).toBe(3);
   expect((await readUsage({ project: root, home: userHome, sessionId: freshId })).total.calls).toBe(0);
   expect(await store.load(freshId)).toBeNull();
   expect(await store.load(originalId)).toMatchObject({ revision: 6, effective: { summary: null, turns: [

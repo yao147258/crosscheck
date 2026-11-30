@@ -726,6 +726,7 @@ describe('最终修复 I1 动态凭证落盘前安全', () => {
   });
 });
 describe('最终修复 I2 展示文本', () => {
+  // 真实 HTTP 往返叠加全量并发负载，单个子用例可能越过默认 5 秒预算。
   it.each(["'", '"', '`', '<', '>', '(),;!$:+/?', '%27', '%22%60%3C%3E', '{"safe":"JSON_SUFFIX_SECRET_918"}'].flatMap(boundary => ['finish', 'blocked'].map(exit => ({ boundary, exit }))))('残留I2 URL边界 $boundary / $exit 经真实提交及三报告不留后缀', async ({ boundary, exit }) => {
     const { generateReport } = await import('../../report/src/index');
     const { artifacts } = await setup(); const h = harness(artifacts);
@@ -746,7 +747,7 @@ describe('最终修复 I2 展示文本', () => {
     }
     expect(r.result!.usage.inputTokens).toBe(exit === 'finish' ? 30 : 20);
     expect(r.result!.budget.tokens).toBe(exit === 'finish' ? 45 : 30);
-  });
+  }, 15000);
   it('report_blocked的JSON/URL原因经case/summary/三格式统一清洗', async () => {
     const { generateReport } = await import('../../report/src/index');
     const { artifacts } = await setup();

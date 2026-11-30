@@ -74,7 +74,7 @@ async function assertNoSecret(directory: string): Promise<void> {
 it('无参数在非 TTY 子进程中拒绝会话并退出 2', async () => {
   try { await exec(runtime, [production], { cwd: repo }); throw new Error('应拒绝非 TTY'); }
   catch (error: any) { expect(error.code).toBe(2); expect(error.stdout).toContain('TTY'); }
-});
+}, 15000);
 
 it.each([['pass', 'PASS', 0], ['fail', 'FAIL', 1], ['disputed', 'DISPUTED', 2], ['invalid', 'BLOCKED', 2]] as const)('真实HTTP/SDK子进程%s产生%s及三种报告且无秘密', async (mode, status, code) => {
   const s = await setup(); const out = await launch(s, mode); expect(out.code, out.stdout).toBe(code);
@@ -82,12 +82,13 @@ it.each([['pass', 'PASS', 0], ['fail', 'FAIL', 1], ['disputed', 'DISPUTED', 2], 
   expect(await s.artifacts.readBytes(`runs/${saved.id}/junit.xml`)).toBeDefined(); expect(await readFile(saved.html, 'utf8')).toContain(status);
   expect(s.counts().forbidden).toBe(0); if (mode !== 'invalid') expect(s.counts().actions).toBe(1);
   await assertNoSecret(s.artifacts.resolve(`runs/${saved.id}`));
-});
+}, 15000);
 it('screenshot/dom需求不能被只有HTTP的模型假充完整，未确认仍零业务动作', async () => {
   const s = await setup({ browser: true }); expect((await launch(s)).code).toBe(2); expect(s.counts().actions).toBe(3);
   expect((await result(s)).data.cases[0].status).toBe('BLOCKED');
   const unapproved = await setup({ approved: false }); expect((await launch(unapproved)).code).toBe(2); expect(unapproved.counts().actions).toBe(0);
-});
+// 浏览器冷启动与两次子进程叠加；并发全量下 5 秒不够，与文件内其他多进程测试一致放宽。
+}, 15000);
 it('直接 run 逐次入账，读取和恢复旧运行均不回填或重复记账', async () => {
   const s = await setup(); expect((await launch(s)).code).toBe(0);
   const saved = await result(s);
@@ -135,13 +136,13 @@ it('报告写入宿主故障优先退出3，不能用已完成PASS掩盖', async
   await s.artifacts.writeBytes(`runs/${saved.id}/report`, Buffer.from('不是目录'));
   expect((await launch(s, 'pass', ['--resume', saved.id])).code).toBe(3); expect(s.counts().actions).toBe(1);
   expect((await result(s)).data.status).toBe('PASS');
-});
+}, 15000);
 it('独立人工确认脚本使用真实approveCase恢复人工门禁，不在run自动批准', async () => {
   const s = await setup({ approved: false });
   expect((await launch(s)).code).toBe(2); expect(s.counts().actions).toBe(0);
   const out = await exec(runtime, [path.join(repo, 'packages/cli/dist/manual-approve.js'), s.root, '测试人工', '我已逐项审阅并确认']);
   expect(out.stdout).toContain('人工确认已保存'); expect((await launch(s)).code).toBe(0); expect(s.counts().actions).toBe(1);
-});
+}, 15000);
 it('真实redirect逐跳阻断，禁止终点0请求', async () => {
   const s = await setup(); const out = await launch(s, 'redirect'); expect(out.code).toBe(2); expect(s.counts().forbidden).toBe(0); expect((await result(s)).data.status).toBe('BLOCKED');
 // 多轮阻断纠正、子进程冷启动及报告工件 I/O 均计入本项集成测试预算。

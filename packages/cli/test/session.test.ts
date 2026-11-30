@@ -525,6 +525,48 @@ it('/resume 交互选择标注当前与不可恢复会话', async () => {
   expect(byId.get(broken)).toMatchObject({ disabled: true });
 });
 
+it('/sessions 与 /resume 列表按 UTC+8 显示会话时间', async () => {
+  const { root } = await createProject();
+  const home = path.join(root, 'user');
+  const id = randomUUID();
+  // 记录时间由 store.append 内部生成，用假时钟固定为 UTC 06:30:45。
+  vi.useFakeTimers({ now: new Date('2026-11-30T06:30:45.123Z') });
+  try {
+    const store = new SessionStore(root, home);
+    await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '时间测试' });
+  } finally { vi.useRealTimers(); }
+  const dispatch = createSlashDispatcher({ userConfigHome: home }, { currentId: randomUUID(), project: root, context: { turns: [] } });
+  const signal = new AbortController().signal;
+  const sessions = await dispatch(['sessions'], signal);
+  if (sessions.kind !== 'log') throw new Error('sessions 应返回日志');
+  expect(sessions.lines.join('\n')).toContain('2026-11-30 14:30');
+  expect(sessions.lines.join('\n')).not.toContain('2026-11-30T');
+  const resume = await dispatch(['resume'], signal);
+  expect(resume).toMatchObject({ kind: 'picker', items: [{ id, label: expect.stringContaining('2026-11-30 14:30') }] });
+});
+
+it('/sessions 与 /resume 优先显示会话标题，无标题回退首条输入预览', async () => {
+  const { root } = await createProject();
+  const home = path.join(root, 'user');
+  const titled = randomUUID(), untitled = randomUUID();
+  const store = new SessionStore(root, home);
+  await store.append(titled, 0, { kind: 'begin', operation: 'chat', input: '很长的原始输入内容' });
+  await store.saveTitle(titled, '登录验证');
+  await store.append(untitled, 0, { kind: 'begin', operation: 'chat', input: '无标题输入' });
+  const dispatch = createSlashDispatcher({ userConfigHome: home }, { currentId: randomUUID(), project: root, context: { turns: [] } });
+  const signal = new AbortController().signal;
+  const sessions = await dispatch(['sessions'], signal);
+  if (sessions.kind !== 'log') throw new Error('sessions 应返回日志');
+  expect(sessions.lines.join('\n')).toContain('登录验证');
+  expect(sessions.lines.join('\n')).toContain('无标题输入');
+  expect(sessions.lines.join('\n')).not.toContain('很长的原始输入内容');
+  const resume = await dispatch(['resume'], signal);
+  if (resume.kind !== 'picker') throw new Error('resume 应返回选择器');
+  const byId = new Map(resume.items.map(item => [item.id, item]));
+  expect(byId.get(titled)?.label).toContain('登录验证');
+  expect(byId.get(untitled)?.label).toContain('无标题输入');
+});
+
 it('无历史会话时 /resume 交互选择降级为提示', async () => {
   const { root } = await createProject();
   const dispatch = createSlashDispatcher({ userConfigHome: path.join(root, 'user') }, { currentId: randomUUID(), project: root, context: { turns: [] } });

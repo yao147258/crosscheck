@@ -48,7 +48,8 @@ export interface RunSessionOptions {
   /** 发送聊天请求；snapshot 为宿主在 begin 阶段读取的四项统计 JSON，透传即可。 */
   chatReply: (text: string, snapshot: string | undefined, signal: AbortSignal, onProgress?: SessionProgress, registerSettle?: RegisterSessionSettle) => Promise<string>;
   /** 业务结果提交成功后由宿主登记本轮消息对；snapshot 原样透传。 */
-  commitChat?: (input: string, snapshot: string | undefined, reply: string) => void;
+  /** 宿主登记聊天消息对；可返回 Promise，返回值在轮次收尾内等待（实现方保证不 reject）。 */
+  commitChat?: (input: string, snapshot: string | undefined, reply: string) => void | Promise<void>;
   resetSession: () => void;
   loadSessionUsage: () => Promise<string>;
   /** 开关终端鼠标上报；聊天界面启用以响应滚轮，进入审核界面时关闭。 */
@@ -227,7 +228,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         catch (error) { append('assistant', `会话结果保存失败，未加入模型历史：${saved.normalizeStoreError?.(error) ?? safeError(error)}`); }
       }
       if (committed && outcome?.reply !== undefined) {
-        options.commitChat?.(saved?.input ?? text, saved?.snapshot, outcome.reply);
+        await options.commitChat?.(saved?.input ?? text, saved?.snapshot, outcome.reply);
       }
       await settleUsage();
       reviewActive.current = false;
@@ -430,6 +431,9 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     } else if (key.leftArrow || key.rightArrow) {
       const length = [...inputRef.current].length;
       updateCaret(Math.max(0, Math.min(length, caretRef.current + (key.leftArrow ? -1 : 1))));
+    } else if (key.home || key.end) {
+      // Home/End 直接跳到输入文本的行首或行尾（按码点计）。
+      updateCaret(key.home ? 0 : [...inputRef.current].length);
     } else if (key.tab) {
       const matches = matchCommands(inputRef.current);
       if (!matches.length) return;
