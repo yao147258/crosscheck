@@ -66,7 +66,7 @@
   - 触发条件：environments 步骤产出空 `environments` 或该步骤失败；
   - `candidates`：CLI 从笔记与事实中提取的 URL/端口线索（`http(s)://` URL 与端口号），仅作表单快捷项；
   - 返回 `Array<{ name, baseURL, healthcheck? }>` 或 `undefined`（用户跳过）。
-- 提供答案时**重跑 environments 步骤**：消息中附"以下信息由用户提供，可直接采用"数据块；该次重跑不命中检查点回放（用户输入并入该步骤指纹），其余步骤在新 environments 之上继续，交叉引用自然一致。
+- 提供答案时**重跑 environments 步骤**：消息中附"以下信息由用户提供，可直接采用"数据块；重跑不写入也不回放检查点（用户输入属交互式一次性输入，不入指纹维度），其余步骤在新 environments 之上继续，交叉引用自然一致。
 - `cliMain` 默认不提供回调 → 行为与现状完全一致（列出问题、退出码 2），测试与无头路径不受影响。
 - 会话宿主注入：
   - `packages/cli/src/session.ts` 为 `/init` 构造 deps 时注入 `ask` 槽位（同 `deferReview` 模式）；
@@ -88,7 +88,7 @@
 ## 6. 阶段四：画像脱敏误伤修复
 
 - 画像清洗点（`profile.ts` 对 `existing` 与生成值的处理）改用画像专用清洗：字符串字段做文本脱敏（`sanitizeMultiline` 语义）+ 已知密钥精确匹配替换；**不再按对象键名子串整条删除**。
-- 已知密钥来源：模型 API keys（现 `createEvidenceRedactor` 已携带）。记录键（页面/环境/角色名等）仅在与已知密钥**精确相等**时才剔除该条目。
+- 已知密钥来源：模型 API keys（现 `createEvidenceRedactor` 已携带）。记录键（页面/环境/角色名等）经已知密钥文本匹配后发生变化（即键名包含已知密钥）时剔除该条目——复用同一匹配器，避免名称夹带密钥逃逸，也杜绝 `admin_reset_password` 这类不含真实密钥的合法命名被误伤。
 - `createRedactor` 全局语义不动（证据落盘等路径维持"宁可误伤"）；只改画像路径。
 - 测试 `token_user` 用例改写为断言新行为；README 中画像脱敏相关措辞同步。
 
