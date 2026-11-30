@@ -38,7 +38,7 @@ pnpm workspace，12 个包，依赖方向：core/models/agent 等底层包绝不
 - `crosscheck`（`packages/cli`）— 所有命令入口（`init`/`profile`/`reqs`/`plan`/`review`/`impact`/`run`/`report`）
 - `@crosscheck/tui` — Ink 交互审核界面
 
-主流程：`init → reqs → review clauses → plan → review cases → run`。
+主流程（交互会话内）：`/init → /reqs → /review clauses → /plan → /review cases → /run`；独立 CLI 仅保留 `run`/`report`/`impact` 无头子集。
 
 ### 预算体系
 
