@@ -356,7 +356,7 @@ it('会话显示去除不可信文本中的终端控制字符并保留换行', a
 });
 
 it('显示用户输入和错误时过滤控制字符，但不改变提交的原文', async () => {
-  const chatReply = vi.fn(async (_history: unknown, _text: string) => { throw new Error('失败\u009b隐藏\u0000文本'); });
+  const chatReply = vi.fn(async (_text: string, _snapshot: string | undefined) => { throw new Error('失败\u009b隐藏\u0000文本'); });
   const options: RunSessionOptions = { ...noUsage,tokenize: text => [text], runSlashCommand: async () => ({ kind: 'exit' }), resolveReview: async () => { throw new Error('unused'); }, chatReply };
   const ui = render(<SessionApp options={options} />);
   ui.stdin.write('用户\u009b输入');
@@ -366,7 +366,7 @@ it('显示用户输入和错误时过滤控制字符，但不改变提交的原�
   await waitFor(() => frame(ui).includes('失败隐藏文本'));
   expect(frame(ui)).toContain('用户输入');
   expect(frame(ui)).not.toMatch(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/);
-  expect(chatReply.mock.calls[0]?.[1]).toBe('用户\u009b输入');
+  expect(chatReply.mock.calls[0]?.[0]).toBe('用户\u009b输入');
 });
 
 it('外部中断的正常取消保持退出码二', async () => {
@@ -787,7 +787,7 @@ it.each([false, true])('/init 自动确认笔记、先结算用量，再交接�
       { kind: 'begin', operation: 'slash', input: '/init' },
       { kind: 'end', status: 'success', output: expect.stringMatching(/^审核已结束\n[\s\S]*以下画像需要人工确认：guardrails\.yaml$/) },
     ]);
-    expect(archived?.history).toEqual([]);
+    expect(archived?.effective.turns).toEqual([]);
     expect((await Approvals.load(artifacts)).record('profile', 'guardrails.yaml')?.by).toBe('测试员');
   } finally { release.resolve(); mkdir.mockRestore(); }
 });
@@ -897,9 +897,10 @@ it('恢复替换 ID、界面、有效上下文和用量，不重放失败聊天�
   send('/status'); await done('退出码 0');
   const original = await store.load(oldId);
   expect(original?.revision).toBe(6);
-  expect(original?.history).toHaveLength(2);
+  expect(original?.effective.turns).toHaveLength(2);
   for (const secret of ['fixture-key', '输入秘密', '输出秘密', 'url-secret']) expect(JSON.stringify(original)).not.toContain(secret);
-  expect(model.doGenerateCalls[0]?.prompt.at(-1)?.content).toEqual([{ type: 'text', text: original!.history[0]!.content }]);
+  // 请求重建与有效上下文一致：本轮用户消息已带快照块。
+  expect(model.doGenerateCalls[0]?.prompt.at(-1)?.content).toEqual([{ type: 'text', text: original!.effective.turns[0]!.content }]);
   send('/clear'); await done('调用 0');
   const fresh = id()!;
   expect(fresh).not.toBe(oldId);
@@ -917,7 +918,7 @@ it('恢复替换 ID、界面、有效上下文和用量，不重放失败聊天�
   expect(await store.load(oldId)).toEqual(original);
   send('新问题'); await done('恢复后回答');
   const prompt = model.doGenerateCalls[2]!.prompt;
-  expect(prompt.slice(1, 3).map(message => message.content)).toEqual(original!.history.map(message => [{ type: 'text', text: message.content }]));
+  expect(prompt.slice(1, 3).map(message => message.content)).toEqual(original!.effective.turns.map(turn => [{ type: 'text', text: turn.content }]));
   expect(JSON.stringify(prompt)).not.toMatch(/失败问题|\/status/);
   expect((await readUsage({ project: root, home, sessionId: oldId })).total.calls).toBe(3);
 });
@@ -936,7 +937,7 @@ it('已知 provider 密钥在 URL 查询重新编码后仍不进入模型或存�
   send(url); await done('https://example.test/');
   const snapshot = await store.load(id()!);
   const prompt = model.doGenerateCalls[0]!.prompt.at(-1)!.content as Array<{ text: string }>;
-  for (const text of [prompt[0]!.text, ...snapshot!.history.map(item => item.content)]) {
+  for (const text of [prompt[0]!.text, ...snapshot!.effective.turns.map(item => item.content)]) {
     expect(new URL(text).searchParams.get('label')).not.toContain(secret);
   }
 });
@@ -953,7 +954,7 @@ it('URL 路径中的混合百分号编码不能暴露已知 provider 密钥', as
   send(url); await done('https://example.test/');
   const snapshot = await store.load(id()!);
   const prompt = model.doGenerateCalls[0]!.prompt.at(-1)!.content as Array<{ text: string }>;
-  for (const text of [prompt[0]!.text, ...snapshot!.history.map(item => item.content)]) {
+  for (const text of [prompt[0]!.text, ...snapshot!.effective.turns.map(item => item.content)]) {
     expect(decodeURIComponent(new URL(text).pathname)).not.toContain('sample~secret');
   }
 });
@@ -1096,7 +1097,7 @@ it('结束保存失败仍显示回复但不推进上下文，也不重试模型'
   try {
     send('未保存的问题'); await done('会话结果保存失败');
     expect(frame(ui)).toContain('已完成但未保存');
-    expect((await store.load(id()!))?.history).toEqual([]);
+    expect((await store.load(id()!))?.effective.turns).toEqual([]);
     send('下一轮'); await done('第二个答复');
     expect(model.doGenerateCalls).toHaveLength(2);
     expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).not.toContain('未保存的问题');
@@ -1155,7 +1156,7 @@ it.each([
   expect(model.doGenerateCalls).toHaveLength(1);
   const after = await current.store.load(oldId);
   expect(after?.entries.slice(0, 2)).toEqual(original?.entries);
-  expect(after?.history).toEqual(original?.history);
+  expect(after?.effective.turns).toEqual(original?.effective.turns);
   expect(after?.entries.at(-1)).toMatchObject({ status: 'error', output: expect.stringContaining('聊天历史命中当前配置密钥') });
   expect(after?.entries.at(-1)?.kind === 'end' && after.entries.at(-1)).not.toHaveProperty('reply');
   expect((await readUsage({ project: root, home: userHome, sessionId: oldId })).total.calls).toBe(1);
@@ -1504,7 +1505,7 @@ it.each([42, 24])('/usage 在 %i 列可读完整 UUID 和每组费用，恶意�
   await createUsageObserver({ project: root, home, sessionId: currentId, command: 'chat', role: 'planner', pricing: { [ref]: { inputPerMTok: 1, outputPerMTok: 2 } }, warn: () => {} })({
     ref, status: 'success', purpose: 'request', usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
   });
-  const ui = render(<SessionApp options={completionOptions({ tokenize: tokenizeCommand, runSlashCommand: createSlashDispatcher({ userConfigHome: home }, { currentId, project: root }) })} />);
+  const ui = render(<SessionApp options={completionOptions({ tokenize: tokenizeCommand, runSlashCommand: createSlashDispatcher({ userConfigHome: home }, { currentId, project: root, context: { turns: [] } }) })} />);
   Object.defineProperty(ui.stdout, 'columns', { value: columns, configurable: true });
   resize(ui, 60);
   await mounted();
@@ -1519,7 +1520,7 @@ it.each([42, 24])('/usage 在 %i 列可读完整 UUID 和每组费用，恶意�
 });
 
 it('clear 指令清空对话消息与模型历史', async () => {
-  const chatReply = vi.fn(async (_history: unknown[], _text: string) => '回答');
+  const chatReply = vi.fn(async (_text: string, _snapshot: string | undefined) => '回答');
   const runSlashCommand = vi.fn(async () => ({ kind: 'clear' as const }));
   const ui = render(<SessionApp options={completionOptions({ runSlashCommand, chatReply })} />);
   await mounted();
@@ -1531,6 +1532,7 @@ it('clear 指令清空对话消息与模型历史', async () => {
   expect(frame(ui)).not.toContain('/clear');
   ui.stdin.write('第二句'); ui.stdin.write(KEYS.enter);
   await waitFor(() => frame(ui).includes('回答'));
-  expect(chatReply.mock.calls[0]?.[0]).toEqual([]);
-  expect(chatReply.mock.calls[1]?.[0]).toEqual([]);
+  // 模型历史由宿主持有；mock 只能观察到每轮收到的文本输入。
+  expect(chatReply.mock.calls[0]?.[0]).toBe('第一句');
+  expect(chatReply.mock.calls[1]?.[0]).toBe('第二句');
 });

@@ -13,7 +13,7 @@ export function isSessionCancellation(signal: AbortSignal, error: unknown): bool
   return signal.aborted && (error === signal.reason || (error instanceof Error && error.name === 'AbortError'));
 }
 export type SlashCommandResult =
-  | { kind: 'resume'; messages: ChatMessage[]; history: ChatMessage[]; activate: () => void }
+  | { kind: 'resume'; messages: ChatMessage[]; activate: () => void }
   | { kind: 'exit' }
   | { kind: 'clear' }
   | { kind: 'review'; args: { project: string; view?: ReviewView; modules?: string[]; runId?: string; only?: ProfileFile[] }; lines?: string[] }
@@ -28,6 +28,8 @@ export interface SessionPersistence {
   readonly isReadonly?: boolean;
   begin: (operation: 'chat' | 'slash', input: string, signal: AbortSignal, warn?: (message: string) => void) => Promise<{
     input: string;
+    /** 宿主在 begin 阶段读取的四项统计快照 JSON；仅聊天操作携带。 */
+    snapshot?: string;
     normalize: (text: string) => string;
     normalizeError?: (error: unknown) => string;
     normalizeStoreError?: (error: unknown) => string;
@@ -42,7 +44,10 @@ export interface RunSessionOptions {
   /** 普通进度仅在执行中展示；warning 同时保留在界面历史，不进入模型上下文。 */
   runSlashCommand: (tokens: string[], signal: AbortSignal, onProgress?: SessionProgress, registerSettle?: RegisterSessionSettle) => Promise<SlashCommandResult>;
   resolveReview: (args: Extract<SlashCommandResult, { kind: 'review' }>['args'], signal: AbortSignal) => Promise<ReviewEnv>;
-  chatReply: (history: ChatMessage[], text: string, signal: AbortSignal, onProgress?: SessionProgress, registerSettle?: RegisterSessionSettle) => Promise<string>;
+  /** 发送聊天请求；snapshot 为宿主在 begin 阶段读取的四项统计 JSON，透传即可。 */
+  chatReply: (text: string, snapshot: string | undefined, signal: AbortSignal, onProgress?: SessionProgress, registerSettle?: RegisterSessionSettle) => Promise<string>;
+  /** 业务结果提交成功后由宿主登记本轮消息对；snapshot 原样透传。 */
+  commitChat?: (input: string, snapshot: string | undefined, reply: string) => void;
   resetSession: () => void;
   loadSessionUsage: () => Promise<string>;
   /** 开关终端鼠标上报；聊天界面启用以响应滚轮，进入审核界面时关闭。 */
@@ -71,7 +76,6 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const inputHeight = Math.min(3, Math.max(1, rows));
   const launchedAt = useMemo(() => formatTime(new Date()), []);
   const [messages, setMessages] = useState<Array<ChatMessage & { reportLines?: Array<{ text: string; truncate: boolean }> }>>([]);
-  const history = useRef<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const inputRef = useRef('');
   const updateInput = (value: string) => { inputRef.current = value; setInput(value); };
@@ -200,7 +204,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         catch (error) { append('assistant', `会话结果保存失败，未加入模型历史：${saved.normalizeStoreError?.(error) ?? safeError(error)}`); }
       }
       if (committed && outcome?.reply !== undefined) {
-        history.current = [...history.current, { role: 'user' as const, content: saved?.input ?? text }, { role: 'assistant' as const, content: outcome.reply }].slice(-20);
+        options.commitChat?.(saved?.input ?? text, saved?.snapshot, outcome.reply);
       }
       await settleUsage();
       reviewActive.current = false;
@@ -238,14 +242,12 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         if (result.kind !== 'log') controller.signal.throwIfAborted();
         if (result.kind === 'exit') { quitting = true; return; }
         if (result.kind === 'clear' || result.kind === 'resume') {
-          // 恢复读取不改变宿主状态；通过取消检查后同步切换 ID、修订和两类历史。
+          // 恢复读取不改变宿主状态；通过取消检查后同步切换 ID、修订、界面消息与宿主上下文。
           if (result.kind === 'resume') {
             result.activate();
-            history.current = result.history.slice(-20);
             setMessages(result.messages);
           } else {
             options.resetSession();
-            history.current = [];
             setMessages([{ role: 'assistant', content: '已清空对话历史' }]);
           }
           setSessionUsage(undefined);
@@ -306,7 +308,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
           return;
         }
       } else {
-        const raw = await options.chatReply(history.current, saved?.input ?? text, controller.signal, progress, registerSettle);
+        const raw = await options.chatReply(saved?.input ?? text, saved?.snapshot, controller.signal, progress, registerSettle);
         controller.signal.throwIfAborted();
         const reply = saved ? saved.normalize(raw) : raw;
         outcome = { status: 'success', output: reply, reply };

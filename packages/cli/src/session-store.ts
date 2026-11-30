@@ -11,14 +11,12 @@ export type SessionEntry =
   | { kind: 'end'; begin: number; status: 'success' | 'error' | 'cancelled'; output: string; reply?: string }
   | { kind: 'compact'; coversTo: number; summary: string };
 export type SessionRecordedEntry = SessionEntry & { revision: number; time: string };
-export type SessionMessage = { role: 'user' | 'assistant'; content: string };
 export type SessionSnapshot = {
   id: string;
   revision: number;
   createdAt: string | null;
   updatedAt: string | null;
   entries: SessionRecordedEntry[];
-  history: SessionMessage[];
   /** 由事件流重放推导的有效模型上下文：当前压缩摘要与按 begin 修订号标记的消息对。 */
   effective: { summary: string | null; turns: ContextTurn[] };
   unfinishedBegins: number[];
@@ -130,7 +128,7 @@ function preview(input: string): string {
 }
 
 function emptySnapshot(id: string): SessionSnapshot {
-  return { id, revision: 0, createdAt: null, updatedAt: null, entries: [], history: [],
+  return { id, revision: 0, createdAt: null, updatedAt: null, entries: [],
     effective: { summary: null, turns: [] }, unfinishedBegins: [], diagnostics: [], readonly: false };
 }
 
@@ -148,7 +146,6 @@ function applyRecord(snapshot: SessionSnapshot, { entry, revision, time }: Recor
   } else {
     snapshot.unfinishedBegins.pop();
     if (previous?.kind === 'begin' && entry.reply !== undefined) {
-      snapshot.history.push({ role: 'user', content: previous.input }, { role: 'assistant', content: entry.reply });
       snapshot.effective.turns.push(
         { role: 'user', content: wrapSnapshot(previous.input, previous.snapshot), begin: previous.revision },
         { role: 'assistant', content: entry.reply, begin: previous.revision },

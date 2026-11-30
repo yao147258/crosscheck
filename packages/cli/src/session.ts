@@ -8,6 +8,7 @@ import { appendFile, mkdir, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs, type CliArgs } from './args';
+import { buildChatMessages, estimateChatInput, FIXED_CHAT_SYSTEM, wrapSnapshot, type ContextTurn } from './chat-context';
 import { createCommandUsageObserver, createSessionTextNormalizer, loadModelContext, resolveModels, withInterrupt, withSessionUsageContext, type CommandDependencies } from './context';
 import { formatUsageReport, formatUsageTotal } from './session-usage';
 import { cliMain } from './main';
@@ -56,7 +57,11 @@ export const sessionSlashCommands = [
   { name: 'exit', description: '退出会话' },
 ];
 
-type SessionState = { currentId: string; project: string; revision?: number; readonly?: boolean };
+type SessionState = { currentId: string; project: string; revision?: number; readonly?: boolean;
+  /** 宿主持有的有效模型上下文：压缩摘要与按开始修订号标记的消息对。 */
+  context: { summary?: string; turns: ContextTurn[] };
+  /** 最近一次成功登记的 chat begin 修订号，commitChat 用它给消息对打标。 */
+  lastChatBegin?: number };
 
 function restoredMessages(snapshot: SessionSnapshot): ChatMessage[] {
   const messages: ChatMessage[] = [];
@@ -96,10 +101,21 @@ function createPersistence(state: SessionState, store: SessionStore, deps: Comma
         if (error instanceof SessionStoreError && error.code === 'conflict') return '会话版本冲突，请重新加载';
         return normalize(error instanceof Error ? error.message : String(error));
       };
-      const started = await store.append(currentId, revision, { kind: 'begin', operation, input }, warn)
+      signal.throwIfAborted();
+      // 每轮读取四项统计作为程序快照；读取失败即本轮不开始（begin 尚未落盘）。
+      let homeSnapshot: string | undefined;
+      if (operation === 'chat') {
+        const artifacts = new ArtifactStore(state.project);
+        const summary = await loadHomeSummary({ artifacts, approvals: await Approvals.load(artifacts) });
+        signal.throwIfAborted();
+        homeSnapshot = JSON.stringify(summary);
+      }
+      const started = await store.append(currentId, revision,
+        { kind: 'begin', operation, input, ...(homeSnapshot === undefined ? {} : { snapshot: homeSnapshot }) }, warn)
         .catch(error => { throw new Error(normalizeStoreError(error)); });
       state.revision = started.revision;
-      return { input, normalize, normalizeError, normalizeStoreError, finish: async (result) => {
+      if (operation === 'chat') state.lastChatBegin = started.revision;
+      return { input, ...(homeSnapshot === undefined ? {} : { snapshot: homeSnapshot }), normalize, normalizeError, normalizeStoreError, finish: async (result) => {
         const ended = await store.append(currentId, started.revision, { kind: 'end', begin: started.revision, ...result }, warn);
         state.revision = ended.revision;
       } };
@@ -155,8 +171,9 @@ function createDispatcher(deps: CommandDependencies, session?: SessionState, usa
         signal.throwIfAborted();
         if (!snapshot) return { kind: 'log', code: 3, lines: ['未找到该会话，请使用 /sessions 查看可用 ID'] };
         if (snapshot.revision === 0) return { kind: 'log', code: 3, lines: ['无法恢复：会话没有有效记录', ...snapshot.diagnostics] };
-        return { kind: 'resume', messages: restoredMessages(snapshot), history: snapshot.history, activate: () => {
-          Object.assign(session, { currentId: snapshot.id, revision: snapshot.revision, readonly: snapshot.readonly });
+        return { kind: 'resume', messages: restoredMessages(snapshot), activate: () => {
+          Object.assign(session, { currentId: snapshot.id, revision: snapshot.revision, readonly: snapshot.readonly,
+            context: { summary: snapshot.effective.summary ?? undefined, turns: snapshot.effective.turns }, lastChatBegin: undefined });
         } };
       }
       const items = await store.list();
@@ -256,27 +273,36 @@ function createDispatcher(deps: CommandDependencies, session?: SessionState, usa
   }
 }
 
+type SessionChatContext = { summary?: string; turns: ContextTurn[] };
+
 export function chatReply(project: string, history: ChatMessage[], text: string, deps: CommandDependencies, signal: AbortSignal): Promise<string> {
-  return generateChatReply(project, history, text, deps, signal, false);
+  // 一次性调用没有会话持久化：无快照、无压缩，仅发送调用方给定的历史。
+  return generateChatReply(project, { turns: history.map((message, index) => ({ ...message, begin: -1 - index })) }, text, undefined, deps, signal, false);
 }
 
-async function generateChatReply(project: string, history: ChatMessage[], text: string, deps: CommandDependencies, signal: AbortSignal, normalizeInHost: boolean, configSnapshot?: UserModelConfig): Promise<string> {
+async function generateChatReply(
+  project: string, context: SessionChatContext, text: string, snapshot: string | undefined,
+  deps: CommandDependencies, signal: AbortSignal, normalizeInHost: boolean,
+  configSnapshot?: UserModelConfig,
+  commitCompaction?: (coversTo: number, summary: string) => Promise<SessionChatContext>,
+): Promise<string> {
   const artifacts = new ArtifactStore(project);
-  reportProgress('读取项目摘要与模型配置');
-  const context = await loadModelContext(artifacts, deps, configSnapshot);
-  const { config, redactor } = context;
+  reportProgress('读取模型配置');
+  const modelContext = await loadModelContext(artifacts, deps, configSnapshot);
+  const { config, redactor } = modelContext;
   signal.throwIfAborted();
-  // 摘要只读确认记录，不需要解析操作者身份。
-  const summary = await loadHomeSummary({ artifacts, approvals: await Approvals.load(artifacts) });
-  signal.throwIfAborted();
-  const previous = history.slice(-20);
-  // 同时保护仍在内存和已恢复的历史；拒绝调用，不改写任一份已规范化的消息。
-  if (normalizeInHost && previous.some(message => redactor.containsKnownSecret(message.content))) {
+  // 不再在系统提示注入项目摘要；四项统计已随 begin 快照持久化并附着在用户消息上。
+  // 同时保护仍在内存、已恢复的上下文和本轮输入；拒绝调用，不改写任一份已规范化的消息。
+  const secretHit = [...context.turns.map(turn => turn.content), ...(context.summary ? [context.summary] : []), text]
+    .some(content => redactor.containsKnownSecret(content));
+  if (normalizeInHost && secretHit) {
     throw new Error('聊天历史命中当前配置密钥，未调用模型。原历史未修改；请使用 /clear 开始新会话。');
   }
-  const recent: ChatMessage[] = [...previous, { role: 'user', content: text }];
+  // 请求消息：固定系统指令 + 摘要前置 + 完整有效上下文 + 本轮输入附快照；不再有 20 条切片。
   // 持久化宿主已规范化输入和历史；独立调用没有该边界，需要就地处理。
-  const messages = normalizeInHost ? recent : recent.map(message => ({ ...message, content: redactor.displayText(message.content) }));
+  const messages = normalizeInHost
+    ? buildChatMessages(context.summary, context.turns, text, snapshot)
+    : buildChatMessages(context.summary, context.turns, text, snapshot).map(message => ({ ...message, content: redactor.displayText(message.content) }));
   const requestFetch: typeof fetch = async (input, init) => {
     try {
       const request = new Request(input, init);
@@ -295,8 +321,8 @@ async function generateChatReply(project: string, history: ChatMessage[], text: 
     } catch { /* 调试日志不能影响实际请求。 */ }
     return globalThis.fetch(input, init);
   };
-  const factories = context.deps.modelOptions.factories;
-  const modelDeps = { ...context.deps, modelOptions: { ...context.deps.modelOptions, factories: {
+  const factories = modelContext.deps.modelOptions.factories;
+  const modelDeps = { ...modelContext.deps, modelOptions: { ...modelContext.deps.modelOptions, factories: {
     anthropic: (settings: Parameters<typeof builtinFactories.anthropic>[0]) => (factories?.anthropic ?? builtinFactories.anthropic)({ ...settings, fetch: requestFetch }),
     openai: (settings: Parameters<typeof builtinFactories.openai>[0]) => (factories?.openai ?? builtinFactories.openai)({ ...settings, fetch: requestFetch }),
   } } };
@@ -310,7 +336,7 @@ async function generateChatReply(project: string, history: ChatMessage[], text: 
       let response: Awaited<ReturnType<typeof generateText>>;
       try {
         reportProgress(`请求模型 ${ref} 生成回复`);
-        response = await generateText({ model: atGenerateBoundary(model, () => { started = true; }, usage => { receipt = usage; }), maxRetries: 0, system: `你是只读助手。仅根据项目摘要回答，不可执行写入或确认操作；请引导用户使用斜杠命令或 /review 自行操作。项目摘要：${JSON.stringify(summary)}`, messages, abortSignal: signal });
+        response = await generateText({ model: atGenerateBoundary(model, () => { started = true; }, usage => { receipt = usage; }), maxRetries: 0, system: FIXED_CHAT_SYSTEM, messages, abortSignal: signal });
       } catch (error) {
         if (started) scope.enqueue(observer, { ref, purpose: 'request', status: isSessionCancellation(signal, error) ? 'cancelled' : 'error', usage: receipt });
         try {
@@ -347,10 +373,25 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
     log('交互会话需要交互式终端（stdin 与 stdout 都必须是 TTY）');
     return 2;
   }
-  const state: SessionState = { currentId: randomUUID(), project: await realpath(args.project), revision: 0 };
+  const state: SessionState = { currentId: randomUUID(), project: await realpath(args.project), revision: 0, context: { turns: [] } };
   const store = new SessionStore(state.project, deps.userConfigHome);
   const usage = sessionUsage(state, deps);
   const chatConfigs: ChatConfigSnapshots = new WeakMap();
+  // TUI 在业务结果提交成功后调用；消息对带快照块进入宿主有效上下文。
+  const commitChat = (input: string, snapshot: string | undefined, reply: string) => {
+    const begin = state.lastChatBegin;
+    if (begin === undefined) return;
+    state.context = { ...state.context, turns: [...state.context.turns,
+      { role: 'user', content: wrapSnapshot(input, snapshot), begin },
+      { role: 'assistant', content: reply, begin }] };
+  };
+  // 压缩记录独占提交后切换有效上下文；提交点即生效点，记录失败时上下文保持不变。
+  const commitCompaction = async (coversTo: number, summary: string): Promise<SessionChatContext> => {
+    const ended = await store.append(state.currentId, state.revision ?? 0, { kind: 'compact', coversTo, summary }, line => console.warn(line));
+    state.revision = ended.revision;
+    state.context = { summary, turns: state.context.turns.filter(turn => turn.begin > coversTo) };
+    return state.context;
+  };
   return withInterrupt(signal, async (sig) => runSession({
     info: await loadSessionInfo(deps.userConfigHome),
     slashCommands: sessionSlashCommands,
@@ -358,7 +399,8 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
     tokenize: tokenizeCommand,
     runSlashCommand: createDispatcher(deps, state, usage, store),
     persistence: createPersistence(state, store, deps, chatConfigs),
-    resetSession: () => { Object.assign(state, { currentId: randomUUID(), revision: 0, readonly: false }); },
+    commitChat,
+    resetSession: () => { Object.assign(state, { currentId: randomUUID(), revision: 0, readonly: false, context: { turns: [] }, lastChatBegin: undefined }); },
     loadSessionUsage: async () => {
       const id = state.currentId;
       const report = await usage.read(id);
@@ -373,7 +415,7 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
       operationSignal.throwIfAborted();
       return { session, editor: createEditorHost(artifacts, env), open: createOpener() };
     },
-    chatReply: async (history, text, operationSignal, onProgress, registerSettle) => {
+    chatReply: async (text, snapshot, operationSignal, onProgress, registerSettle) => {
       const id = state.currentId;
       let missing = false;
       const chatDeps = withSessionUsageContext(deps, id, line => {
@@ -388,7 +430,8 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
       chatConfigs.delete(operationSignal);
       try {
         if (configSnapshot && 'error' in configSnapshot) throw configSnapshot.error;
-        return await withProgress(onProgress, () => generateChatReply(state.project, history, text, { ...chatDeps, usageObservationScope: scope }, operationSignal, true, configSnapshot?.config));
+        return await withProgress(onProgress, () => generateChatReply(state.project, state.context, text, snapshot,
+          { ...chatDeps, usageObservationScope: scope }, operationSignal, true, configSnapshot?.config, commitCompaction));
       } finally { if (!scope) await markMissing(); }
     },
     // SGR 鼠标上报：会话界面据此响应滚轮翻看历史。

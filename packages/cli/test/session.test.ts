@@ -24,13 +24,14 @@ import { cleanupProjects, createProject, PROFILE_FILES_CONTENT } from '../../tui
 import { chatReply as realChatReply, createSlashDispatcher, loadSessionInfo, sessionSlashCommands, tokenizeCommand } from '../src/session';
 import cliPackage from '../package.json';
 import { SessionStore } from '../src/session-store';
+import { FIXED_CHAT_SYSTEM } from '../src/chat-context';
 const chatReply: typeof realChatReply = (root, history, text, deps, signal) => realChatReply(root, history, text, { ...deps, userConfigHome: path.join(root, 'user') }, signal);
 
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); await cleanupProjects(); });
 
 it.each(['impact', 'run'])('/%s 的退出码 2 仅在命令报告中断时携带取消结局', async command => {
   const { root } = await createProject();
-  const dispatch = createSlashDispatcher({ userConfigHome: path.join(root, 'user') }, { currentId: randomUUID(), project: root });
+  const dispatch = createSlashDispatcher({ userConfigHome: path.join(root, 'user') }, { currentId: randomUUID(), project: root, context: { turns: [] } });
   const args = command === 'impact' ? ['impact', '--since', '不存在的基线'] : ['run'];
   const normal = await dispatch(args, new AbortController().signal);
   expect(normal).toMatchObject({ kind: 'log', code: 2 });
@@ -49,8 +50,37 @@ it('聊天无需确认人或审核会话，读取已有确认且不写入确认�
   const reply = await chatReply(root, [], '还有多少', { env: {}, modelOptions: { env: {}, factories: { openai: () => model } } }, new AbortController().signal);
   expect(reply).toBe('只读回答');
   expect(open).not.toHaveBeenCalled();
-  expect(model.doGenerateCalls[0]!.prompt[0]).toMatchObject({ role: 'system', content: expect.stringContaining('"clausesPending":1') });
+  const prompt = model.doGenerateCalls[0]!.prompt;
+  // 系统提示固定，不含动态项目数据；一次性调用没有会话持久化，因此也没有快照附着。
+  expect(prompt[0]).toMatchObject({ role: 'system', content: FIXED_CHAT_SYSTEM });
+  expect(JSON.stringify(prompt)).not.toContain('"clausesPending"');
+  expect(prompt.at(-1)).toMatchObject({ role: 'user', content: [{ type: 'text', text: '还有多少' }] });
   expect(await artifacts.readBytes('approvals.json')).toEqual(before);
+});
+
+it('聊天历史不再有 20 条上限，全部消息进入请求', async () => {
+  const { root } = await createProject();
+  const model = scriptedModel([{ text: '回答' }]);
+  const history = Array.from({ length: 30 }, (_, i) => ({ role: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant', content: `消息${i}` }));
+  await chatReply(root, history, '最新问题', { modelOptions: { env: {}, factories: { openai: () => model } } }, new AbortController().signal);
+  const prompt = model.doGenerateCalls[0]!.prompt;
+  for (const message of history) expect(JSON.stringify(prompt)).toContain(`消息${history.indexOf(message)}`);
+  // 固定系统指令 + 30 条历史 + 本轮输入
+  expect(prompt).toHaveLength(32);
+});
+
+it('交互聊天的快照进入 begin 记录，恢复重放得到含快照块的有效上下文', async () => {
+  const { root } = await createProject();
+  const home = path.join(root, 'user');
+  const store = new SessionStore(root, home);
+  const id = randomUUID();
+  // 用真实 HomeSummary 四项统计（夹具项目 profilePending=0, clausesPending=0, casesPending=0, runs=0）
+  await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '问题', snapshot: JSON.stringify({ profilePending: 0, clausesPending: 0, casesPending: 0, runs: 0 }) });
+  await store.append(id, 1, { kind: 'end', begin: 1, status: 'success', output: '答', reply: '回答' });
+  const snapshot = (await store.load(id))!;
+  expect(snapshot.effective.turns[0]).toMatchObject({ role: 'user', begin: 1 });
+  expect(snapshot.effective.turns[0]!.content).toContain('"profilePending":0');
+  expect(snapshot.effective.turns[0]!.content).toContain('问题\n\n');
 });
 
 it('直接调用聊天帮助函数也不会把 JSON 鉴权值发送给模型', async () => {
@@ -204,7 +234,7 @@ it('聊天结果和模型错误均清除全局密钥', async () => {
   await expect(chatReply(root, [], '你好', { resilience: { retries: 0 }, modelOptions: { factories: { openai: () => failed } } }, new AbortController().signal)).rejects.not.toThrow(secret);
 });
 
-it('聊天首次读取摘要并回退模型，不授予工具且保留历史', async () => {
+it('聊天回退模型时不授予工具且保留历史，系统提示不含项目数据', async () => {
   const { root, artifacts } = await createProject();
   await writeFile(path.join(root, 'user', '.crosscheck', 'config.yaml'), JSON.stringify({ models: { extractor: 'mock:x', planner: 'mock:primary', executor: 'mock:e', reviewer: 'mock:r', fallback: { planner: 'mock:backup' } }, providers: { mock: { type: 'openai', baseURL: 'https://example.invalid/v1', apiKey: 'fixture-key' } } }));
   const primary = scriptedModel([{ error: new Error('模型故障') }]);
@@ -213,7 +243,8 @@ it('聊天首次读取摘要并回退模型，不授予工具且保留历史', a
   expect(reply).toBe('只读回答');
   const call = backup.doGenerateCalls[0]!;
   expect(call.tools ?? []).toHaveLength(0);
-  expect(JSON.stringify(call.prompt)).toContain('profilePending');
+  // 一次性调用没有会话快照；项目统计不再进入请求。
+  expect(JSON.stringify(call.prompt)).not.toContain('profilePending');
   expect(JSON.stringify(call.prompt)).toContain('上个问题');
   expect(JSON.stringify(call.prompt)).toContain('不可执行写入或确认');
 });
@@ -376,7 +407,7 @@ it('/usage 固定查询启动项目，区分项目和指定会话，并显示已
   await createUsageObserver({ ...options, sessionId: otherId, command: 'init', role: 'extractor' })({ ref: 'mock:x', status: 'error', purpose: 'request', usage: null });
   const { directory } = await projectUsageLocation(root, home);
   await writeFile(path.join(directory, 'broken.json'), '{');
-  const dispatch = createSlashDispatcher({ userConfigHome: home }, { currentId, project: root });
+  const dispatch = createSlashDispatcher({ userConfigHome: home }, { currentId, project: root, context: { turns: [] } });
   const signal = new AbortController().signal;
   const query = async (...args: string[]) => {
     const result = await dispatch(['usage', ...args], signal);
@@ -402,11 +433,11 @@ it('/usage 对项目与模型名中的终端和 Unicode 控制字符作单行转
   const tail = '值\n\u001b\u0085\u061c\u200f\u2028\u2029\u202e\u2067';
   const encoded = '值' + ['000a', '001b', '0085', '061c', '200f', '2028', '2029', '202e', '2067'].map(code => '\\u' + code).join('') + '结束';
   await createUsageObserver({ project: root, home, sessionId: id, command: 'chat', role: 'planner', pricing: {}, warn: () => {} })({ ref: `mock:${tail}结束`, status: 'error', purpose: 'request', usage: null });
-  const dispatch = createSlashDispatcher({ userConfigHome: home }, { currentId: id, project: root });
+  const dispatch = createSlashDispatcher({ userConfigHome: home }, { currentId: id, project: root, context: { turns: [] } });
   const result = await dispatch(['usage'], new AbortController().signal);
   if (result.kind !== 'log') throw new Error('用量命令应返回日志');
   expect(result.lines.some(line => line.includes(`mock:${encoded}`))).toBe(true);
-  const badProject = createSlashDispatcher({ userConfigHome: home }, { currentId: id, project: `${root}/${tail}结束` });
+  const badProject = createSlashDispatcher({ userConfigHome: home }, { currentId: id, project: `${root}/${tail}结束`, context: { turns: [] } });
   const query = await badProject(['usage'], new AbortController().signal);
   expect(query).toMatchObject({ kind: 'log', lines: expect.arrayContaining([expect.stringContaining(encoded)]) });
 });
@@ -426,7 +457,7 @@ it.each([false, true])('/init 用实际目标项目交接画像，模型请求�
     { toolCalls: [{ name: 'finish', input: { findings: [] } }], usage: { input: 13 } },
     { toolCalls: [{ name: 'finish', input: { 'guardrails.yaml': PROFILE_FILES_CONTENT['guardrails.yaml'] } }], usage: { input: 17 } },
   ]);
-  const dispatch = createSlashDispatcher({ userConfigHome: home, resilience: { retries: 0 }, modelOptions: { env: {}, factories: { openai: () => model } } }, { currentId, project: startup.root });
+  const dispatch = createSlashDispatcher({ userConfigHome: home, resilience: { retries: 0 }, modelOptions: { env: {}, factories: { openai: () => model } } }, { currentId, project: startup.root, context: { turns: [] } });
   const signal = new AbortController().signal;
   const settles: Array<() => Promise<void>> = [];
   const argv = crossProject ? tokenizeCommand(`init --project "${target.root}"`) : ['init'];
@@ -450,7 +481,7 @@ it('列出历史与无参恢复只读，指定恢复不提前更改当前 ID', a
   const { root } = await createProject();
   const home = path.join(root, 'user');
   const id = randomUUID();
-  const current = { currentId: randomUUID(), project: root };
+  const current = { currentId: randomUUID(), project: root, context: { turns: [] } };
   const store = new SessionStore(root, home);
   await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '此前的问题' });
   const dispatch = createSlashDispatcher({ userConfigHome: home }, current);
@@ -487,7 +518,7 @@ it('/review 默认使用启动项目而非 cwd，仍接受显式项目', async (
   const { root } = await createProject();
   const { root: cwd } = await createProject();
   vi.spyOn(process, 'cwd').mockReturnValue(cwd);
-  const dispatch = createSlashDispatcher({}, { currentId: randomUUID(), project: root });
+  const dispatch = createSlashDispatcher({}, { currentId: randomUUID(), project: root, context: { turns: [] } });
   const signal = new AbortController().signal;
   expect(await dispatch(['review', 'profile'], signal)).toMatchObject({ kind: 'review', args: { project: root, view: 'profile' } });
   expect(await dispatch(['review', 'cases', '--project', cwd], signal)).toMatchObject({ kind: 'review', args: { project: cwd, view: 'cases' } });

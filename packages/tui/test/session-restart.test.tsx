@@ -77,18 +77,19 @@ it('重新启动交互宿主后只读恢复历史和原用量 ID，下一轮继�
   second.send('恢复后的问题');
   await second.idle('恢复后的回答');
   expect(afterRestart.doGenerateCalls).toHaveLength(1);
-  expect(afterRestart.doGenerateCalls[0]!.prompt.slice(1)).toEqual([
-    { role: 'user', content: [{ type: 'text', text: '第一轮问题' }] },
-    { role: 'assistant', content: [{ type: 'text', text: '第一轮回答' }] },
-    { role: 'user', content: [{ type: 'text', text: '恢复后的问题' }] },
-  ]);
+  // 恢复后的有效上下文进入请求：前两条与重放推导一致（用户消息带快照块），本轮输入附最新快照。
+  const resumed = await store.load(originalId);
+  expect(afterRestart.doGenerateCalls[0]!.prompt.slice(1, 3).map(message => message.content)).toEqual(
+    resumed!.effective.turns.slice(0, 2).map(turn => [{ type: 'text', text: turn.content }]));
+  expect(JSON.stringify(afterRestart.doGenerateCalls[0]!.prompt.at(-1))).toContain('恢复后的问题');
+  expect(JSON.stringify(afterRestart.doGenerateCalls[0]!.prompt.at(-1))).toContain('<project-snapshot>');
   expect((await readUsage({ project: root, home: userHome, sessionId: originalId })).total.calls).toBe(2);
   expect((await readUsage({ project: root, home: userHome, sessionId: freshId })).total.calls).toBe(0);
   expect(await store.load(freshId)).toBeNull();
-  expect(await store.load(originalId)).toMatchObject({ revision: 6, history: [
-    { role: 'user', content: '第一轮问题' },
-    { role: 'assistant', content: '第一轮回答' },
-    { role: 'user', content: '恢复后的问题' },
-    { role: 'assistant', content: '恢复后的回答' },
-  ] });
+  expect(await store.load(originalId)).toMatchObject({ revision: 6, effective: { summary: null, turns: [
+    { role: 'user', begin: 1 },
+    { role: 'assistant', content: '第一轮回答', begin: 1 },
+    { role: 'user', begin: 5 },
+    { role: 'assistant', content: '恢复后的回答', begin: 5 },
+  ] } });
 });

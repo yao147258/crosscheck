@@ -61,7 +61,7 @@ describe('SessionStore', () => {
     expect(restored).toMatchObject({
       id, revision: 2, readonly: false, diagnostics: [], unfinishedBegins: [],
       entries: [{ ...begin, revision: 1 }, { ...end, revision: 2 }],
-      history: [{ role: 'user', content: '你好' }, { role: 'assistant', content: '模型回复' }],
+      effective: { summary: null, turns: [{ role: 'user', content: wrapSnapshot('你好'), begin: 1 }, { role: 'assistant', content: '模型回复', begin: 1 }] },
     });
     expect(restored?.createdAt).toBe(restored?.entries[0]?.time);
     expect(restored?.updatedAt).toBe(restored?.entries[1]?.time);
@@ -76,7 +76,7 @@ describe('SessionStore', () => {
     await store.append(id, 5, { kind: 'end', begin: 5, status: 'error', output: '聊天失败' });
     await store.append(id, 6, begin);
     const result = await store.append(id, 7, { kind: 'end', begin: 7, status: 'cancelled', output: '聊天中断' });
-    expect(result.history).toEqual([]);
+    expect(result.effective.turns).toEqual([]);
     expect(result.unfinishedBegins).toEqual([]);
     expect(result.entries).toHaveLength(8);
   });
@@ -276,13 +276,13 @@ describe('SessionStore', () => {
   it('恢复可开始下一操作，旧的未完成开始可见但不能补写结束', async () => {
     await store.append(id, 0, begin);
     const restored = new SessionStore(project, home);
-    expect(await restored.load(id)).toMatchObject({ unfinishedBegins: [1], history: [], readonly: false });
+    expect(await restored.load(id)).toMatchObject({ unfinishedBegins: [1], effective: { summary: null, turns: [] }, readonly: false });
     await restored.append(id, 1, { ...begin, input: '新聊天' });
     await expect(store.append(id, 1, end)).rejects.toMatchObject({ code: 'conflict' });
     await expect(store.append(id, 2, end)).rejects.toMatchObject({ code: 'invalid-entry' });
     const result = await restored.append(id, 2, { ...end, begin: 2 });
     expect(result.unfinishedBegins).toEqual([1]);
-    expect(result.history).toEqual([{ role: 'user', content: '新聊天' }, { role: 'assistant', content: '模型回复' }]);
+    expect(result.effective.turns).toEqual([{ role: 'user', content: '新聊天', begin: 2 }, { role: 'assistant', content: '模型回复', begin: 2 }]);
   });
 
   it('不将暂存文件当作已提交修订，也不清理其他写者的暂存文件', async () => {
@@ -312,7 +312,7 @@ describe('SessionStore', () => {
     const first = JSON.parse(await readFile(path.join(directory, '1.json'), 'utf8'));
     await writeFile(path.join(directory, filename), contents({ ...first, revision: 3 }));
     const loaded = await store.load(id);
-    expect(loaded).toMatchObject({ revision: 2, entries: valid.entries, history: valid.history, readonly: true });
+    expect(loaded).toMatchObject({ revision: 2, entries: valid.entries, effective: valid.effective, readonly: true });
     expect(loaded?.diagnostics.length).toBeGreaterThan(0);
     expect(await store.list()).toMatchObject([{ id, readonly: true, diagnostics: loaded?.diagnostics }]);
     await expect(store.append(id, 2, begin)).rejects.toMatchObject({ code: 'readonly' });
@@ -331,7 +331,7 @@ describe('SessionStore', () => {
     const modified = mutate(original);
     expect(modified).not.toBe(original);
     await writeFile(filename, modified);
-    expect(await store.load(id)).toMatchObject({ revision: 1, readonly: true, unfinishedBegins: [1], history: [] });
+    expect(await store.load(id)).toMatchObject({ revision: 1, readonly: true, unfinishedBegins: [1], effective: { summary: null, turns: [] } });
     await expect(store.append(id, 1, end)).rejects.toMatchObject({ code: 'readonly' });
   });
 
@@ -348,8 +348,8 @@ describe('SessionStore', () => {
     await symlink(otherProject, alias, 'junction');
 
     await viaAlias.append(id, 1, end);
-    expect(await store.load(id)).toMatchObject({ history: [{ role: 'user', content: '项目甲' }, { role: 'assistant', content: end.reply }] });
-    expect(await other.load(id)).toMatchObject({ revision: 1, unfinishedBegins: [1], history: [] });
+    expect(await store.load(id)).toMatchObject({ effective: { summary: null, turns: [{ role: 'user', content: '项目甲', begin: 1 }, { role: 'assistant', content: end.reply, begin: 1 }] } });
+    expect(await other.load(id)).toMatchObject({ revision: 1, unfinishedBegins: [1], effective: { summary: null, turns: [] } });
     expect(await viaAlias.list()).toMatchObject([{ id, preview: '项目甲' }]);
     expect(await new SessionStore(alias, home).load(id)).toMatchObject({ revision: 1, entries: [{ input: '项目乙' }] });
   });
@@ -386,7 +386,7 @@ describe('SessionStore', () => {
     await store.append(id, 1, { ...end, output, reply });
     const result = await store.load(id);
     expect(result?.entries[1]).toMatchObject({ output: 'a'.repeat(limit - Buffer.byteLength(marker) - 1) + marker, reply });
-    expect(result?.history[1]?.content).toBe(reply);
+    expect(result?.effective.turns[1]?.content).toBe(reply);
 
     const exactLimit = '🙂'.repeat(limit / 4);
     await store.append(id, 2, { kind: 'begin', operation: 'slash', input: '/run' });
