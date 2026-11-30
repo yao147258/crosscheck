@@ -469,7 +469,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       <Box ref={content} position="absolute" top={-(maxScroll - offset)} width={Math.max(1, fullWidth - 2)} flexDirection="column">
         <SessionHeader info={options.info} width={Math.max(1, fullWidth - 2)} busy={busy} launchedAt={launchedAt} usage={sessionUsage} />
         {messages.map((m, i) => m.role === 'user'
-          ? <Box key={i} backgroundColor="#b8b8b8"><Text color="black">{safeText(m.content)}</Text></Box>
+          // 用户消息底色与 header 提示文字同色（gray），随终端主题保持一致
+          ? <Box key={i} backgroundColor="gray"><Text color="black">{safeText(m.content)}</Text></Box>
           : m.reportLines ? <Box key={i} flexDirection="column">
             {m.reportLines.map(({ text, truncate }, index) => <Text key={index} wrap={truncate ? 'truncate-end' : 'wrap'}>{safeText(text).replace(/\n/g, '\\n')}</Text>)}
           </Box> : <Text key={i}>{safeText(m.content)}</Text>)}
