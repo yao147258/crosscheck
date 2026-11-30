@@ -122,6 +122,8 @@ export async function synthesizeProfile(options: SynthesizeProfileOptions): Prom
           const retry = await runAgent({ ...runBase, budget: options.budget(),
             messages: [...baseMessages, { role: 'user', content: JSON.stringify({ userProvided: userBlock, 说明: '以下环境信息由用户提供，可直接采用，无需来源核验；仍只输出 files 中要求的文件。' }) }] });
           if (retry.status === 'done') result = retry;
+          // 用户已提交答案但重跑失败：也要替换 result，带出失败原因，避免静默维持首次空结果
+          else result = { ...retry, detail: `用户补充环境后重跑失败：${retry.detail}` };
         }
       }
     }

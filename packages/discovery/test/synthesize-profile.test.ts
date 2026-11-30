@@ -368,4 +368,15 @@ describe('synthesizeProfile', () => {
     expect(result.steps[0]).toMatchObject({ status: 'generated' });
     expect(model.doGenerateCalls).toHaveLength(6);
   });
+
+  it('用户提交答案后重跑失败时步骤判失败且带出原因', async () => {
+    const emptyEnv = finish({ 'environments.yaml': { version: 1, environments: {} } });
+    const blocked: ScriptStep = { toolCalls: [{ name: 'report_blocked', input: { reason: '重跑仍无法确定 baseURL' } }] };
+    const model = scriptedModel([emptyEnv, blocked, ALL_STEPS[1]!, ALL_STEPS[2]!, ALL_STEPS[3]!, ALL_STEPS[4]!]);
+    const result = await synthesizeProfile({ ...options(model), onEnvironmentsMissing: async () => [{ name: 'localhost', baseURL: 'http://localhost:8080' }] });
+    expect(result.steps[0]).toMatchObject({ status: 'failed' });
+    expect(result.steps[0]!.detail).toContain('用户补充环境后重跑失败');
+    // 重跑确实发生：两次 environments 生成调用
+    expect(model.doGenerateCalls).toHaveLength(6);
+  });
 });
