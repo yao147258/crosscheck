@@ -906,7 +906,8 @@ it('恢复替换 ID、界面、有效上下文和用量，不重放失败聊天�
   const fresh = id()!;
   expect(fresh).not.toBe(oldId);
   send('/sessions'); await done(oldId);
-  send('/resume'); await done('/resume <UUID>');
+  // 无参数 /resume 打开交互选择：显示候选但不自动切换会话。
+  send('/resume'); await done('选择要恢复的会话');
   expect(id()).toBe(fresh);
   send('/resume invalid'); await done('退出码 2');
   expect(id()).toBe(fresh);
@@ -1597,4 +1598,66 @@ it('clear 指令清空对话消息与模型历史', async () => {
   // 模型历史由宿主持有；mock 只能观察到每轮收到的文本输入。
   expect(chatReply.mock.calls[0]?.[0]).toBe('第一句');
   expect(chatReply.mock.calls[1]?.[0]).toBe('第二句');
+});
+
+const pickerItems = [
+  { id: '11111111-1111-4111-8111-111111111111', label: '时间一 预览一' },
+  { id: '22222222-2222-4222-8222-222222222222', label: '时间二 预览二', badge: '当前', current: true },
+  { id: '33333333-3333-4333-8333-333333333333', label: '时间三 预览三', badge: '诊断：无法读取会话修订 1', disabled: true },
+];
+const pickerOptions = (overrides?: Partial<RunSessionOptions>): RunSessionOptions => completionOptions({
+  tokenize: tokenizeCommand,
+  ...overrides,
+});
+// 无参数 /resume 返回候选，Enter 提交的 /resume <UUID> 落到普通命令日志。
+const pickerCommand = () => vi.fn(async (tokens: string[]) => tokens[0] === 'resume' && tokens.length === 1
+  ? { kind: 'picker' as const, title: '选择要恢复的会话（↑/↓ 选择，Enter 恢复，Esc 取消）', items: pickerItems }
+  : { kind: 'log' as const, code: 0, lines: [`恢复完成 ${tokens[1]}`] });
+
+it('/resume 交互选择：↑/↓ 在候选间移动，Enter 恢复所选会话', async () => {
+  const runSlashCommand = pickerCommand();
+  const ui = render(<SessionApp options={pickerOptions({ runSlashCommand })} />);
+  await mounted();
+  ui.stdin.write('/resume'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('选择要恢复的会话'));
+  expect(frame(ui)).toContain('› 时间一 预览一');
+  expect(frame(ui)).toContain('时间三 预览三（诊断：无法读取会话修订 1）');
+  ui.stdin.write(KEYS.down);
+  await waitFor(() => frame(ui).includes('› 时间二 预览二'));
+  expect(frame(ui)).not.toContain('› 时间一 预览一');
+  ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('恢复完成'));
+  expect(runSlashCommand).toHaveBeenLastCalledWith(['resume', '22222222-2222-4222-8222-222222222222'], expect.anything(), expect.anything(), expect.anything());
+});
+
+it('/resume 交互选择跳过不可恢复项，Esc 取消后可继续输入', async () => {
+  const chatReply = vi.fn(async () => '回答');
+  const runSlashCommand = pickerCommand();
+  const ui = render(<SessionApp options={pickerOptions({ runSlashCommand, chatReply })} />);
+  await mounted();
+  ui.stdin.write('/resume'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('选择要恢复的会话'));
+  // ↓ 两次：第二项后跳过 disabled 的第三项，循环回第一项。
+  ui.stdin.write(KEYS.down);
+  ui.stdin.write(KEYS.down);
+  await waitFor(() => frame(ui).includes('› 时间一 预览一'));
+  ui.stdin.write(KEYS.up);
+  await waitFor(() => frame(ui).includes('› 时间二 预览二'));
+  ui.stdin.write(KEYS.escape);
+  await waitFor(() => !frame(ui).includes('选择要恢复的会话'));
+  ui.stdin.write('继续输入'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('回答'));
+  expect(runSlashCommand).toHaveBeenCalledTimes(1);
+  expect(chatReply).toHaveBeenCalledTimes(1);
+});
+
+it('/resume 交互选择打开时输入其他内容会关闭候选', async () => {
+  const runSlashCommand = pickerCommand();
+  const ui = render(<SessionApp options={pickerOptions({ runSlashCommand })} />);
+  await mounted();
+  ui.stdin.write('/resume'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('选择要恢复的会话'));
+  ui.stdin.write('x');
+  await waitFor(() => !frame(ui).includes('选择要恢复的会话') && frame(ui).includes('> x'));
+  expect(runSlashCommand).toHaveBeenCalledTimes(1);
 });

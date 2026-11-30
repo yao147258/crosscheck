@@ -17,6 +17,7 @@ export type SlashCommandResult =
   | { kind: 'exit' }
   | { kind: 'clear' }
   | { kind: 'review'; args: { project: string; view?: ReviewView; modules?: string[]; runId?: string; only?: ProfileFile[] }; lines?: string[] }
+  | { kind: 'picker'; title: string; items: Array<{ id: string; label: string; badge?: string; current?: boolean; disabled?: boolean }> }
   | { kind: 'log'; code: number; lines: string[]; cancelled?: boolean;
       /** 宿主保证这些递增索引指向固定诊断，且未混入用户或服务返回的文本。 */
       fixedDiagnosticLineIndices?: readonly number[]; truncateLineIndices?: readonly number[] };
@@ -58,6 +59,8 @@ export interface RunSessionOptions {
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 // 执行提示只显示最近若干行，避免刷屏。
 const ACTIVITY_LINES = 6;
+// 会话选择候选的可见窗口行数；超出时以高亮项为中心滚动。
+const PICKER_WINDOW = 8;
 const MODEL_COMMANDS = new Set(['init', 'profile', 'reqs', 'plan', 'run']);
 const SESSION_CONTROLS = new Set(['clear', 'exit', 'sessions', 'resume']);
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -108,11 +111,22 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     args: Extract<SlashCommandResult, { kind: 'review' }>['args'];
     close: (error?: Error, cancelled?: boolean) => void;
   }>();
+  // 会话交互选择：斜杠命令返回候选后由 ↑/↓ 与 Enter 驱动，Enter 按所选 ID 重新提交命令。
+  // ref 同步跟踪最新候选：连续按键事件可能先于 React 重渲染到达，仅用状态会让下一次
+  // Enter 仍落在已关闭的候选上，误提交所选会话。
+  const [picker, setPickerState] = useState<Extract<SlashCommandResult, { kind: 'picker' }> & { index: number }>();
+  const pickerRef = useRef<Extract<SlashCommandResult, { kind: 'picker' }> & { index: number } | undefined>(undefined);
+  const updatePicker = (value: typeof picker) => { pickerRef.current = value; setPickerState(value); };
   const reviewActive = useRef(false);
   const externalAbort = useRef(false);
   // 提示列表占据输入框下方的行数，相应压缩消息视口。
   const hintItems = busy ? [] : matchCommands(input);
-  const hintHeight = hintItems.length;
+  // 会话选择候选窗口：以高亮项为中心，最多显示 PICKER_WINDOW 行候选与一行标题。
+  const pickerWindow = picker ? (() => {
+    const start = Math.max(0, Math.min(picker.index - (PICKER_WINDOW >> 1), picker.items.length - PICKER_WINDOW));
+    return picker.items.slice(start, start + PICKER_WINDOW).map((item, offset) => ({ item, index: start + offset }));
+  })() : [];
+  const hintHeight = hintItems.length + (picker ? pickerWindow.length + 1 : 0);
   const viewport = Math.min(height || Math.max(0, rows - inputHeight - hintHeight), Math.max(0, rows - inputHeight - hintHeight));
   // 输入框与提示区不写终端最后一列：Windows 控制台写满末行最后一列会立即换行并整屏上滚，导致光标错位。
   // 消息视口不含末行，可占满整宽，滚动条贴最右列。
@@ -241,6 +255,12 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         // 已返回的日志代表确定的业务结果；取消不得覆盖结果，但仍能阻止界面切换。
         if (result.kind !== 'log') controller.signal.throwIfAborted();
         if (result.kind === 'exit') { quitting = true; return; }
+        if (result.kind === 'picker') {
+          // 候选展示是确定结果：按成功归档标题，选择动作随后以新命令进入归档。
+          outcome = { status: 'success', output: result.title };
+          updatePicker({ ...result, index: Math.max(0, result.items.findIndex(item => !item.disabled)) });
+          return;
+        }
         if (result.kind === 'clear' || result.kind === 'resume') {
           // 恢复读取不改变宿主状态；通过取消检查后同步切换 ID、修订、界面消息与宿主上下文。
           if (result.kind === 'resume') {
@@ -349,10 +369,35 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     }
     if (key.ctrl && value === 'c') {
       if (operation.current) operation.current.abort();
+      else if (pickerRef.current) updatePicker(undefined);
       else append('assistant', '使用 /exit 退出会话');
       return;
     }
     const idle = !busy && !operation.current;
+    // 会话选择候选打开时接管按键：↑/↓ 在可恢复项间移动，Enter 提交所选会话，其余按键关闭候选。
+    // 候选读取走 ref：状态重渲染前的连续事件仍需看到已关闭的候选。
+    const activePicker = idle ? pickerRef.current : undefined;
+    if (activePicker) {
+      if (key.upArrow || key.downArrow) {
+        const delta = key.upArrow ? -1 : 1;
+        let next = activePicker.index;
+        for (let count = 0; count < activePicker.items.length; count++) {
+          next = (next + delta + activePicker.items.length) % activePicker.items.length;
+          if (!activePicker.items[next]?.disabled) break;
+        }
+        updatePicker({ ...activePicker, index: next });
+        return;
+      }
+      if (key.return) {
+        const item = activePicker.items[activePicker.index];
+        updatePicker(undefined);
+        updateHintIndex(0);
+        if (item && !item.disabled) void submit(`/resume ${item.id}`);
+        return;
+      }
+      if (key.escape) { updatePicker(undefined); return; }
+      updatePicker(undefined);
+    }
     // 翻页在执行中同样可用；↑/↓ 在没有命令候选时逐行滚动。
     if (key.pageUp || key.pageDown) {
       const page = Math.max(1, viewport);
@@ -405,7 +450,12 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       </Box>}
     </Box>
     <Box width={width} borderStyle="single" borderColor="white" borderLeft={false} borderRight={false} borderTop={inputHeight >= 3} borderBottom={inputHeight >= 2} flexShrink={0}><Text wrap="truncate-start">{busy ? `${SPINNER[tick % SPINNER.length]} 执行中 ${Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s，Ctrl+C 中断并等待清理` : `> ${safeText(input)}`}</Text></Box>
-    {hintHeight > 0 && <Box width={width} flexDirection="column" flexShrink={0}>
+    {hintHeight > 0 && picker && <Box width={width} flexDirection="column" flexShrink={0}>
+      <Text bold wrap="truncate-end">{picker.title}</Text>
+      {pickerWindow.map(({ item, index }) => <Text key={item.id} bold={index === picker.index}
+        color={index === picker.index ? 'white' : 'gray'} wrap="truncate-end">{`${index === picker.index ? '› ' : '  '}${item.label}${item.badge ? `（${item.badge}）` : ''}`}</Text>)}
+    </Box>}
+    {hintHeight > 0 && !picker && <Box width={width} flexDirection="column" flexShrink={0}>
       {hintItems.map((item, i) => <Text key={item.name} bold={i === hintIndex} color={i === hintIndex ? 'white' : 'gray'}>/{item.name} {item.description}</Text>)}
     </Box>}
   </Box>;

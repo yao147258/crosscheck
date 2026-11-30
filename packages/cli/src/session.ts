@@ -52,7 +52,7 @@ export const sessionSlashCommands = [
   { name: 'status', description: '查看项目阶段、待审核任务与最近测试' },
   { name: 'usage', description: '查看启动项目或指定会话的模型用量' },
   { name: 'sessions', description: '列出启动项目的历史会话' },
-  { name: 'resume', description: '按 ID 恢复历史会话' },
+  { name: 'resume', description: '恢复历史会话，无参数时交互选择' },
   { name: 'help', description: '显示命令帮助' },
   { name: 'clear', description: '清空对话历史并开始新会话' },
   { name: 'exit', description: '退出会话' },
@@ -178,10 +178,9 @@ function createDispatcher(deps: CommandDependencies, session?: SessionState, usa
     if (tokens[0] === 'clear') return tokens.length === 1 ? { kind: 'clear' } : { kind: 'log', code: 2, lines: ['clear 不接受参数'] };
     if (tokens[0] === 'sessions' || tokens[0] === 'resume') {
       const resume = tokens[0] === 'resume';
-      const usageLine = resume ? '用法：/resume <UUID>' : '用法：/sessions';
       const id = tokens[1];
       if (tokens.length > (resume ? 2 : 1) || (id !== undefined && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id))) {
-        return { kind: 'log', code: 2, lines: [usageLine] };
+        return { kind: 'log', code: 2, lines: [resume ? '用法：/resume <UUID>' : '用法：/sessions'] };
       }
       if (!session || !store) return { kind: 'log', code: 2, lines: ['历史会话仅在交互会话中可用'] };
       signal.throwIfAborted();
@@ -197,8 +196,17 @@ function createDispatcher(deps: CommandDependencies, session?: SessionState, usa
       }
       const items = await store.list();
       signal.throwIfAborted();
-      const lines = resume ? [usageLine] : ['启动项目的历史会话：'];
-      if (!items.length) lines.push('暂无历史会话');
+      if (!items.length) return { kind: 'log', code: 0, lines: ['暂无历史会话'] };
+      // 无参数 /resume 交给界面交互选择：候选按更新时间排序，不可恢复项标记 disabled 供界面跳过。
+      if (resume) return { kind: 'picker', title: '选择要恢复的会话（↑/↓ 选择，Enter 恢复，Esc 取消）', items: items.map(item => ({
+        id: item.id,
+        label: `${item.updatedAt ?? '时间未知'}${item.preview ? ` ${item.preview}` : ''}`,
+        badge: [item.id === session.currentId ? '当前' : undefined, item.readonly ? '只读' : undefined,
+          item.diagnostics.length ? `诊断：${item.diagnostics.join('；')}` : undefined].filter(Boolean).join('，') || undefined,
+        current: item.id === session.currentId,
+        disabled: item.revision === 0,
+      })) };
+      const lines = ['启动项目的历史会话：'];
       for (const item of items) lines.push(`${item.id} ${item.updatedAt ?? '时间未知'}${item.diagnostics.length ? `（${item.readonly ? '只读' : '诊断'}：${item.diagnostics.join('；')}）` : ''}${item.preview ? ` ${item.preview}` : ''}`);
       return { kind: 'log', code: 0, lines };
     }

@@ -486,17 +486,49 @@ it('列出历史与无参恢复只读，指定恢复不提前更改当前 ID', a
   await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '此前的问题' });
   const dispatch = createSlashDispatcher({ userConfigHome: home }, current);
   const signal = new AbortController().signal;
-  for (const command of ['sessions', 'resume']) {
-    const result = await dispatch([command], signal);
-    expect(result).toMatchObject({ kind: 'log', code: 0, lines: expect.arrayContaining([expect.stringContaining(id), expect.stringContaining('此前的问题')]) });
-  }
-  expect(await dispatch(['resume'], signal)).toMatchObject({ lines: expect.arrayContaining([expect.stringContaining('/resume <UUID>')]) });
+  expect(await dispatch(['sessions'], signal)).toMatchObject({ kind: 'log', code: 0, lines: expect.arrayContaining([expect.stringContaining(id), expect.stringContaining('此前的问题')]) });
+  // 无参数 /resume 返回交互选择：候选按更新时间排序，Enter 后由界面提交 /resume <UUID>。
+  expect(await dispatch(['resume'], signal)).toMatchObject({
+    kind: 'picker',
+    title: expect.stringContaining('选择要恢复的会话'),
+    items: [{ id, disabled: false, label: expect.stringContaining('此前的问题') }],
+  });
   expect(await dispatch(['resume', 'bad'], signal)).toMatchObject({ kind: 'log', code: 2 });
   expect(await dispatch(['resume', randomUUID()], signal)).toMatchObject({ kind: 'log', code: 3 });
   expect(await dispatch(['resume', id.toUpperCase()], signal)).toMatchObject({ kind: 'resume' });
   expect(await dispatch(['help'], signal)).toMatchObject({ lines: expect.arrayContaining([expect.stringContaining('/resume <UUID>')]) });
   expect(current.currentId).not.toBe(id);
   expect((await store.load(id))?.revision).toBe(1);
+});
+
+it('/resume 交互选择标注当前与不可恢复会话', async () => {
+  const { root } = await createProject();
+  const home = path.join(root, 'user');
+  const store = new SessionStore(root, home);
+  const good = randomUUID();
+  const currentId = randomUUID();
+  await store.append(good, 0, { kind: 'begin', operation: 'chat', input: '可恢复会话' });
+  await store.append(currentId, 0, { kind: 'begin', operation: 'chat', input: '当前会话记录' });
+  // 仅损坏文件的零修订会话不可恢复，仍出现在候选中以暴露诊断。
+  const broken = randomUUID();
+  const { directory } = await projectUsageLocation(root, home);
+  await mkdir(path.join(directory, '..', 'sessions', broken), { recursive: true });
+  await writeFile(path.join(directory, '..', 'sessions', broken, '1.json'), '{');
+  const dispatch = createSlashDispatcher({ userConfigHome: home }, { currentId, project: root, context: { turns: [] } });
+  const result = await dispatch(['resume'], new AbortController().signal);
+  expect(result).toMatchObject({ kind: 'picker' });
+  if (result.kind !== 'picker') return;
+  expect(result.items).toHaveLength(3);
+  const byId = new Map(result.items.map(item => [item.id, item]));
+  expect(byId.get(currentId)).toMatchObject({ current: true, disabled: false, label: expect.stringContaining('当前会话记录') });
+  expect(byId.get(good)).toMatchObject({ current: false, disabled: false, label: expect.stringContaining('可恢复会话') });
+  expect(byId.get(broken)).toMatchObject({ disabled: true });
+});
+
+it('无历史会话时 /resume 交互选择降级为提示', async () => {
+  const { root } = await createProject();
+  const dispatch = createSlashDispatcher({ userConfigHome: path.join(root, 'user') }, { currentId: randomUUID(), project: root, context: { turns: [] } });
+  expect(await dispatch(['resume'], new AbortController().signal)).toMatchObject({ kind: 'log', code: 0, lines: ['暂无历史会话'] });
 });
 
 it('会话命令清单覆盖全部斜杠命令且带描述', () => {
