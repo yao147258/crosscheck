@@ -25,11 +25,10 @@ describe('插件执行', () => {
     expect(result.facts).toEqual([{ kind: 'command', plugin: 'first', source: { file: 'README.md', line: 1, excerpt: '项目' }, name: 'start', command: 'npm start' }]);
     expect(result.diagnostics).toEqual([{ plugin: 'second', message: '诊断' }]);
   });
-  it('消费者可按事实类型读取项目、命令、端口和环境变量字段', async () => {
+  it('消费者可按事实类型读取命令、端口和环境变量字段', async () => {
     const source = { file: 'package.json', line: 1, excerpt: '项目清单' };
     const plugin: DiscoveryPlugin = { id: 'static', async scan() {
       const facts: DiscoveryFact[] = [
-        { kind: 'project', plugin: 'static', source, ecosystem: 'node', name: 'demo' },
         { kind: 'command', plugin: 'static', source, name: 'dev', command: 'node server.js' },
         { kind: 'port', plugin: 'static', source, port: 3000, service: 'web' },
         { kind: 'environment-variable', plugin: 'static', source, name: 'PORT' },
@@ -39,14 +38,14 @@ describe('插件执行', () => {
     const result = await discover({ projectRoot: root, plugins: [plugin] });
     const descriptions = result.facts.map((fact) => {
       switch (fact.kind) {
-        case 'project': return `${fact.ecosystem}:${fact.name}`;
         case 'command': return `${fact.name}:${fact.command}`;
         case 'port': return `${fact.service ?? '默认'}:${fact.port}`;
         case 'environment-variable': return fact.name;
         case 'api': return `${fact.method} ${fact.path}`;
+        case 'page': return `page ${fact.path}`;
       }
     });
-    expect(descriptions).toEqual(['node:demo', 'dev:node server.js', 'web:3000', 'PORT']);
+    expect(descriptions).toEqual(['dev:node server.js', 'web:3000', 'PORT']);
   });
   it('执行前拒绝重复插件 ID', async () => {
     let called = false;

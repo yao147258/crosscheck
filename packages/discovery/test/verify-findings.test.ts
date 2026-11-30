@@ -61,7 +61,7 @@ describe('verifyFindings', () => {
     expect(result.diagnostics).toHaveLength(2);
   });
   it('与扫描事实或彼此重复时只保留一份，扫描事实优先', async () => {
-    const existing: DiscoveryFact = { kind: 'port', plugin: 'static-scan', port: 5173, source: src('package.json', 2, '"dev": "vite --port 5173"') };
+    const existing: DiscoveryFact = { kind: 'port', plugin: 'scan', port: 5173, source: src('package.json', 2, '"dev": "vite --port 5173"') };
     const result = await verify([
       { kind: 'port', port: 5173, source: src('package.json', 2, '5173') },
       { kind: 'api', method: 'GET', path: '/users/:id', source: src('server/users.controller.ts', 3, '@Get') },

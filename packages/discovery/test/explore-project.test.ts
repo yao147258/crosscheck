@@ -14,7 +14,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
-const known: DiscoveryFact = { kind: 'port', plugin: 'static-scan', port: 3000, source: { file: 'docker-compose.yml', line: 3, excerpt: '3000:3000' } };
+const known: DiscoveryFact = { kind: 'port', plugin: 'scan', port: 3000, source: { file: 'docker-compose.yml', line: 3, excerpt: '3000:3000' } };
 const finish = (findings: unknown[]): ScriptStep => ({ toolCalls: [{ name: 'finish', input: { findings } }] });
 const options = async (model: ReturnType<typeof scriptedModel>) => ({
   projectRoot: root, files: (await walkProject(root)).files, facts: [known], notes: '# 笔记\npassword=notesecret',

@@ -30,7 +30,6 @@ export function factKey(fact: DiscoveryFact | Finding): string {
     case 'port': return `port ${fact.port}`;
     case 'environment-variable': return `env ${fact.name}`;
     case 'page': return `page ${fact.path}`;
-    case 'project': return `project ${fact.ecosystem} ${fact.name}`;
   }
 }
 

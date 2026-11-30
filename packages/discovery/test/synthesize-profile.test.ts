@@ -19,7 +19,7 @@ const ALL_STEPS = [
   finish(pick('data-model.yaml', 'fixtures.yaml')), finish(pick('guardrails.yaml')),
 ];
 const facts: DiscoveryFact[] = [
-  { kind: 'port', port: 3000, plugin: 'static-scan', source: { file: 'docker-compose.yml', line: 3, excerpt: '3000:3000' } },
+  { kind: 'port', port: 3000, plugin: 'scan', source: { file: 'docker-compose.yml', line: 3, excerpt: '3000:3000' } },
   { kind: 'api', method: 'GET', path: '/orders', summary: '订单列表', parameters: [], servers: [], plugin: 'openapi', source: { file: 'openapi.yaml', line: 5, excerpt: '/orders' } },
 ];
 function payload(model: ReturnType<typeof scriptedModel>, index: number) {
