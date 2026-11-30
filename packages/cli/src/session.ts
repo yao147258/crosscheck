@@ -267,7 +267,9 @@ function createDispatcher(deps: CommandDependencies, session?: SessionState, usa
       } catch (error) { return { kind: 'log', code: 2, lines: [error instanceof Error ? error.message : String(error)] }; }
     }
     let pending: ProfileFile[] | undefined;
-    const commandDeps = tokens[0] === 'init'
+    // init 与 profile 都经 profileCommand 合成 environments，都要把询问接到会话槽位；
+    // deferReview 仅 initCommand 消费，profile 分支带上是冗余而非错误。
+    const commandDeps = tokens[0] === 'init' || tokens[0] === 'profile'
       ? { ...deps, init: { ...deps.init, deferReview: (only: ProfileFile[]) => { pending = only; },
           ask: (request: { candidates: string[] }) => ask ? ask.current?.(request) ?? Promise.resolve(undefined) : Promise.resolve(undefined) } }
       : deps;
@@ -466,7 +468,7 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
   const store = new SessionStore(state.project, deps.userConfigHome);
   const usage = sessionUsage(state, deps);
   const chatConfigs: ChatConfigSnapshots = new WeakMap();
-  // 环境询问槽位：会话组件挂载后经 registerAsk 登记，init 命令经 dispatcher 注入 deps.init.ask。
+  // 环境询问槽位：会话组件挂载后经 registerAsk 登记，init/profile 命令经 dispatcher 注入 deps.init.ask。
   const askSlot: { current: ((request: { candidates: string[] }) => Promise<UserEnvironmentInput[] | undefined>) | undefined } = { current: undefined };
   // TUI 在业务结果提交成功后调用；消息对带快照块进入宿主有效上下文。
   const commitChat = (input: string, snapshot: string | undefined, reply: string) => {

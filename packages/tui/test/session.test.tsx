@@ -1742,3 +1742,25 @@ it('Esc 跳过询问返回 undefined，答案原样回传命令', async () => {
   await waitFor(() => frame(ui).includes('答案：undefined'));
   expect(frame(ui)).toContain('退出码 2');
 });
+
+it('/profile 执行中同样触发环境询问接管并提交答案', async () => {
+  let handler: ((request: { candidates: string[] }) => Promise<UserEnvironmentInput[] | undefined>) | undefined;
+  const options: RunSessionOptions = { ...noUsage, tokenize: (text) => [text],
+    registerAsk: (registered) => { handler = registered ?? undefined; },
+    runSlashCommand: async () => {
+      const answer = await handler!({ candidates: ['http://localhost:5173'] });
+      return { kind: 'log', code: 0, lines: [`答案：${JSON.stringify(answer)}`] };
+    },
+    resolveReview: async () => { throw new Error('unused'); }, chatReply: async () => '' };
+  const ui = render(<SessionApp options={options} />);
+  await waitFor(() => Boolean(handler));
+  ui.stdin.write('/profile'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('补充环境信息'));
+  ui.stdin.write(KEYS.enter); await tick(); // 选用候选
+  ui.stdin.write(KEYS.enter); await tick(); // 名称默认
+  ui.stdin.write(KEYS.enter); await tick(); // healthcheck 默认
+  ui.stdin.write(KEYS.enter); await tick(); // 提交
+  await waitFor(() => frame(ui).includes('答案'));
+  expect(frame(ui)).toContain('"baseURL":"http://localhost:5173"');
+  expect(frame(ui)).toContain('退出码 0');
+});
