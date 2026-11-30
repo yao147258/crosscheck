@@ -33,7 +33,7 @@ pnpm workspace，12 个包，依赖方向：core/models/agent 等底层包绝不
 - `@crosscheck/models` — 用户级 `~/.crosscheck/config.yaml` 的 provider/角色解析（仅 openai/anthropic 两类 provider），重试与备用模型，用量账本
 - `@crosscheck/agent` — `runAgent` 循环：工具授予、预算执行、结构化输出校验、检查点
 - `@crosscheck/tools` — browser/http/db/auth/fixture/evidence 工具，含脱敏
-- `@crosscheck/discovery` — 只读项目扫描：静态扫描、OpenAPI 插件、模型探索、笔记与画像合成
+- `@crosscheck/discovery` — 只读项目扫描：OpenAPI 插件、模型探索、笔记与画像合成
 - `@crosscheck/requirements` / `planner` / `runner` / `report` — 条款提取 / 用例草稿 / 执行与双判 / 报告
 - `crosscheck`（`packages/cli`）— 所有命令入口（`init`/`profile`/`reqs`/`plan`/`review`/`impact`/`run`/`report`）
 - `@crosscheck/tui` — Ink 交互审核界面

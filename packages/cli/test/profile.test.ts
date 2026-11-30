@@ -344,7 +344,7 @@ it('真实草稿写入失败即使信号同时取消也退出 3，保留已写�
   expect(await artifacts.readBytes('approvals.json')).toBeDefined();
 });
 
-it('探索代理发现静态扫描遗漏的接口，核验后写入接口画像', async () => {
+it('探索代理发现插件扫描遗漏的接口，核验后写入接口画像', async () => {
   const { root, artifacts } = await project(true);
   await mkdir(path.join(root, 'server'));
   await writeFile(path.join(root, 'server/app.ts'), "const app = express();\napp.get('/health', handler);\n");
@@ -359,11 +359,11 @@ it('探索代理发现静态扫描遗漏的接口，核验后写入接口画像'
   expect(catalog).toMatchObject({ ok: true, value: { operations: { health: { path: '/health' } } } });
 });
 
-it('探索代理失败时降级为只用静态事实', async () => {
+it('探索代理失败时降级为只用插件扫描事实', async () => {
   const { root } = await project(true);
   const bad: ScriptStep = { text: '不调用工具' };
   const model = scriptedModel([bad, bad, bad, ...STEPS]);
   const logs: string[] = [];
   expect(await cliMain(['profile', '--project', root], { log: (line) => logs.push(line), dependencies: deps(model) })).toBe(0);
-  expect(logs.join('\n')).toContain('仅使用静态扫描事实');
+  expect(logs.join('\n')).toContain('仅使用插件扫描事实');
 });

@@ -138,18 +138,18 @@ HTTP fixture 只接受固定 JSON 请求与完整 JSON 响应；start/stop 仅�
 ## 项目发现
 
 ```ts
-import { discover, openApiPlugin, staticScanPlugin } from '@crosscheck/discovery';
+import { discover, openApiPlugin } from '@crosscheck/discovery';
 
 const result = await discover({
   projectRoot: '/path/to/project',
-  plugins: [staticScanPlugin, openApiPlugin(['openapi.yaml'])],
+  plugins: [openApiPlugin(['openapi.yaml'])],
 });
 console.log(result.facts, result.diagnostics);
 ```
 
 发现只读取项目内允许的本地文件，不执行发现的命令，也不访问网络。输出是待审核的事实候选，不是网络访问授权；文档中的服务器地址不会加入授权列表。插件是受信任的进程内代码，只读接口不是恶意插件的安全沙箱。脱敏采用有限的启发式规则，不能保证清除所有隐私或秘密；来源摘录、文件名和结果仍应谨慎处理。
 
-OpenAPI 支持 3.0、3.1 和 Swagger 2 的本地 JSON/YAML 接口目录，包含参数覆盖、文档内 JSON Pointer、服务器和来源行号；外部引用不读取或请求，无法完整解析的操作会诊断并跳过。不做完整规范校验、认证或 requestBody 建模。含明确用户信息的路径会诊断跳过，普通路径内部的双斜杠保持原样。带引号的内联凭证会保守遮盖到行尾，命令候选不保证仍可执行。Compose 长语法仅接受有效静态 target 和可选 published 端口；变量及无法绑定实际 ports 项来源的结构会诊断跳过。静态扫描的 POM 只支持受限 XML 子集，不展开实体、DTD 或外部内容。
+OpenAPI 支持 3.0、3.1 和 Swagger 2 的本地 JSON/YAML 接口目录，包含参数覆盖、文档内 JSON Pointer、服务器和来源行号；外部引用不读取或请求，无法完整解析的操作会诊断并跳过。不做完整规范校验、认证或 requestBody 建模。含明确用户信息的路径会诊断跳过，普通路径内部的双斜杠保持原样。带引号的内联凭证会保守遮盖到行尾。
 
 ## 需求条款提取
 

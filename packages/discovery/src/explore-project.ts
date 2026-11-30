@@ -26,7 +26,7 @@ export interface ExploreProjectOptions {
   projectRoot: string;
   /** walk 登记的文件清单，同时是项目工具与核验的访问白名单。 */
   files: FileEntry[];
-  /** 静态扫描事实，告知模型避免重复登记，核验时同键优先保留。 */
+  /** 插件扫描事实，告知模型避免重复登记，核验时同键优先保留。 */
   facts: DiscoveryFact[];
   /** 已确认的项目笔记，仅作上下文。 */
   notes?: string;
@@ -57,7 +57,7 @@ function describeFact(fact: DiscoveryFact): string {
   }
 }
 
-/** 探索代理：带只读项目工具收集静态扫描遗漏的事实，提交后由宿主重读文件核验。 */
+/** 探索代理：带只读项目工具收集插件扫描遗漏的事实，提交后由宿主重读文件核验。 */
 export async function exploreProject(options: ExploreProjectOptions): Promise<ExploreProjectResult> {
   if (!Array.isArray(options.models) || options.models.length === 0) throw new Error('模型列表不能为空');
   const clean = options.clean ?? ((text: string) => text);

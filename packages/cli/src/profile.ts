@@ -1,5 +1,5 @@
 import { Approvals, ArtifactStore, BudgetTracker, CheckpointStore, contentHash, decodeNotesUtf8, PROFILE_FILES, PROFILE_SCHEMAS, ProjectConfigSchema, readProfileFiles, type ProfileFile } from '@crosscheck/core';
-import { discover, EXPLORE_SYSTEM, exploreProject, openApiPlugin, projectFileFingerprints, staticScanPlugin, SYNTHESIS_SYSTEM, synthesizeProfile, walkProject, type DiscoveryFact } from '@crosscheck/discovery';
+import { discover, EXPLORE_SYSTEM, exploreProject, openApiPlugin, projectFileFingerprints, SYNTHESIS_SYSTEM, synthesizeProfile, walkProject, type DiscoveryFact } from '@crosscheck/discovery';
 import { sanitizeContext } from '@crosscheck/discovery/sanitize';
 import { NOTES_FILE } from './notes-path';
 import { loadStageCheckpoint, stageCheckpointHooks } from './checkpoint';
@@ -35,7 +35,7 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
     const context = await loadModelContext(artifacts, deps);
     const { config, redactor } = context;
     const usage = { usageObserver: createCommandUsageObserver(args.project, 'profile', 'extractor', config.pricing, deps, log), usageObservationScope };
-    const scan = await discover({ projectRoot: args.project, plugins: [staticScanPlugin, openApiPlugin(args.openapi ?? DEFAULT_OPENAPI_FILES)], signal: sig });
+    const scan = await discover({ projectRoot: args.project, plugins: [openApiPlugin(args.openapi ?? DEFAULT_OPENAPI_FILES)], signal: sig });
     log(`发现事实 ${scan.facts.length} 条`);
     for (const d of scan.diagnostics) log(redactor.text(`诊断 [${d.plugin}]${d.file ? ` ${d.file}` : ''}：${d.message}`));
 
@@ -78,7 +78,7 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
         log(`模型探索新增事实 ${outcome.facts.length} 条`);
         explored.push(...outcome.facts);
       } else {
-        log(redactor.text(`模型探索未完成（${outcome.reason}）：${outcome.detail}；仅使用静态扫描事实`));
+        log(redactor.text(`模型探索未完成（${outcome.reason}）：${outcome.detail}；仅使用插件扫描事实`));
       }
     }
     const synthStore = new CheckpointStore(artifacts);
