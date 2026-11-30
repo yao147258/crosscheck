@@ -65,7 +65,8 @@ function restoredMessages(snapshot: SessionSnapshot): ChatMessage[] {
     if (entry.kind === 'begin') {
       messages.push({ role: 'user', content: entry.input });
       if (unfinished.has(entry.revision)) messages.push({ role: 'assistant', content: '操作未完成（未重放）' });
-    } else messages.push({ role: 'assistant', content: entry.output });
+      // 压缩记录只影响有效上下文，不在界面历史中呈现。
+      } else if (entry.kind === 'end') messages.push({ role: 'assistant', content: entry.output });
   }
   if (snapshot.diagnostics.length) {
     messages.push({ role: 'assistant', content: `${snapshot.readonly ? '会话记录损坏，只读' : '会话诊断'}：${snapshot.diagnostics.join('；')}` });

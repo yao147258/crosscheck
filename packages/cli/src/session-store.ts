@@ -4,10 +4,12 @@ import { platform } from 'node:os';
 import path from 'node:path';
 import { stripVTControlCharacters, TextDecoder } from 'node:util';
 import { projectUsageLocation } from '@crosscheck/models';
+import { wrapSnapshot, type ContextTurn } from './chat-context';
 
 export type SessionEntry =
-  | { kind: 'begin'; operation: 'chat' | 'slash'; input: string }
-  | { kind: 'end'; begin: number; status: 'success' | 'error' | 'cancelled'; output: string; reply?: string };
+  | { kind: 'begin'; operation: 'chat' | 'slash'; input: string; snapshot?: string }
+  | { kind: 'end'; begin: number; status: 'success' | 'error' | 'cancelled'; output: string; reply?: string }
+  | { kind: 'compact'; coversTo: number; summary: string };
 export type SessionRecordedEntry = SessionEntry & { revision: number; time: string };
 export type SessionMessage = { role: 'user' | 'assistant'; content: string };
 export type SessionSnapshot = {
@@ -17,6 +19,8 @@ export type SessionSnapshot = {
   updatedAt: string | null;
   entries: SessionRecordedEntry[];
   history: SessionMessage[];
+  /** 由事件流重放推导的有效模型上下文：当前压缩摘要与按 begin 修订号标记的消息对。 */
+  effective: { summary: string | null; turns: ContextTurn[] };
   unfinishedBegins: number[];
   diagnostics: string[];
   readonly: boolean;
@@ -59,8 +63,15 @@ function onlyFields(value: Record<string, unknown>, fields: readonly string[]): 
 function isEntry(value: unknown): value is SessionEntry {
   if (!object(value)) return false;
   if (value.kind === 'begin') {
-    return onlyFields(value, ['kind', 'operation', 'input'])
-      && (value.operation === 'chat' || value.operation === 'slash') && typeof value.input === 'string';
+    return onlyFields(value, ['kind', 'operation', 'input', 'snapshot'])
+      && (value.operation === 'chat' || value.operation === 'slash') && typeof value.input === 'string'
+      // 快照是程序生成的四项统计 JSON，仅聊天操作附带；slash 命令没有模型上下文。
+      && (value.snapshot === undefined || (value.operation === 'chat' && typeof value.snapshot === 'string' && value.snapshot.length > 0));
+  }
+  if (value.kind === 'compact') {
+    return onlyFields(value, ['kind', 'coversTo', 'summary'])
+      && typeof value.coversTo === 'number' && Number.isSafeInteger(value.coversTo) && value.coversTo >= 1
+      && typeof value.summary === 'string' && value.summary.length > 0;
   }
   return value.kind === 'end' && onlyFields(value, ['kind', 'begin', 'status', 'output', 'reply'])
     && typeof value.begin === 'number' && Number.isSafeInteger(value.begin) && value.begin > 0
@@ -70,6 +81,8 @@ function isEntry(value: unknown): value is SessionEntry {
 
 function canFollow(entry: SessionEntry, previous: SessionRecordedEntry | undefined): boolean {
   if (entry.kind === 'begin') return true;
+  // 压缩只能在一次已完成的操作之后切换上下文；连续压缩同样合法（第二次覆盖更早范围）。
+  if (entry.kind === 'compact') return previous?.kind === 'end' && previous.status === 'success' || previous?.kind === 'compact';
   // 只有最近且仍开放的操作能接收结束记录；新的开始不会修改此前未完成的记录。
   return previous?.kind === 'begin' && entry.begin === previous.revision
     && (typeof entry.reply === 'string') === (previous.operation === 'chat' && entry.status === 'success');
@@ -80,14 +93,17 @@ function isRecord(value: unknown, projectKey: string, id: string, revision: numb
     && value.version === 1 && value.id === id && value.projectKey === projectKey && value.revision === revision
     && typeof value.time === 'string' && timestamp.test(value.time) && Number.isFinite(Date.parse(value.time))
     && new Date(value.time).toISOString() === value.time && isEntry(value.entry)
-    && (value.entry.kind === 'begin' || Buffer.byteLength(value.entry.output) <= outputLimit);
+    && (value.entry.kind === 'begin' || (value.entry.kind !== 'compact' && Buffer.byteLength(value.entry.output) <= outputLimit)
+      || (value.entry.kind === 'compact' && Buffer.byteLength(value.entry.summary) <= outputLimit));
 }
 
 // v1 字节格式为固定字段顺序的紧凑 JSON（UTF-8，无 BOM、无额外空白或换行）。
 function encodeRecord({ version, id, projectKey, revision, time, entry }: RecordV1): string {
   const body = entry.kind === 'begin'
-    ? { kind: entry.kind, operation: entry.operation, input: entry.input }
-    : { kind: entry.kind, begin: entry.begin, status: entry.status, output: entry.output, reply: entry.reply };
+    ? { kind: entry.kind, operation: entry.operation, input: entry.input, ...(entry.snapshot === undefined ? {} : { snapshot: entry.snapshot }) }
+    : entry.kind === 'compact'
+      ? { kind: entry.kind, coversTo: entry.coversTo, summary: entry.summary }
+      : { kind: entry.kind, begin: entry.begin, status: entry.status, output: entry.output, reply: entry.reply };
   return JSON.stringify({ version, id, projectKey, revision, time, entry: body });
 }
 
@@ -114,7 +130,8 @@ function preview(input: string): string {
 }
 
 function emptySnapshot(id: string): SessionSnapshot {
-  return { id, revision: 0, createdAt: null, updatedAt: null, entries: [], history: [], unfinishedBegins: [], diagnostics: [], readonly: false };
+  return { id, revision: 0, createdAt: null, updatedAt: null, entries: [], history: [],
+    effective: { summary: null, turns: [] }, unfinishedBegins: [], diagnostics: [], readonly: false };
 }
 
 function applyRecord(snapshot: SessionSnapshot, { entry, revision, time }: RecordV1): void {
@@ -124,10 +141,18 @@ function applyRecord(snapshot: SessionSnapshot, { entry, revision, time }: Recor
   snapshot.createdAt ??= time;
   snapshot.updatedAt = time;
   if (entry.kind === 'begin') snapshot.unfinishedBegins.push(revision);
-  else {
+  else if (entry.kind === 'compact') {
+    // 压缩边界即生效点：丢弃被覆盖的消息对，摘要在后续请求中原样重建。
+    snapshot.effective.turns = snapshot.effective.turns.filter(turn => turn.begin > entry.coversTo);
+    snapshot.effective.summary = entry.summary;
+  } else {
     snapshot.unfinishedBegins.pop();
     if (previous?.kind === 'begin' && entry.reply !== undefined) {
       snapshot.history.push({ role: 'user', content: previous.input }, { role: 'assistant', content: entry.reply });
+      snapshot.effective.turns.push(
+        { role: 'user', content: wrapSnapshot(previous.input, previous.snapshot), begin: previous.revision },
+        { role: 'assistant', content: entry.reply, begin: previous.revision },
+      );
     }
   }
 }
@@ -297,13 +322,17 @@ export class SessionStore {
     if (!isEntry(entry)) throw new SessionStoreError('invalid-entry', '会话记录格式无效');
     // 固定本次追加的值，避免等待 I/O 时调用方修改原对象。
     const stored: SessionEntry = entry.kind === 'begin'
-      ? { kind: 'begin', operation: entry.operation, input: entry.input }
-      : { kind: 'end', begin: entry.begin, status: entry.status, output: truncateOutput(entry.output),
-          ...(entry.reply === undefined ? {} : { reply: entry.reply }) };
+      ? { kind: 'begin', operation: entry.operation, input: entry.input, ...(entry.snapshot === undefined ? {} : { snapshot: entry.snapshot }) }
+      : entry.kind === 'compact'
+        ? { kind: 'compact', coversTo: entry.coversTo, summary: truncateOutput(entry.summary) }
+        : { kind: 'end', begin: entry.begin, status: entry.status, output: truncateOutput(entry.output),
+            ...(entry.reply === undefined ? {} : { reply: entry.reply }) };
     const location = await this.locate();
     const snapshot = (await readSession(location, canonical)) ?? emptySnapshot(canonical);
     if (snapshot.readonly) throw new SessionStoreError('readonly', `会话记录损坏，只读：${snapshot.diagnostics.join('；')}`);
     if (snapshot.revision !== revision) throw new SessionStoreError('conflict', '会话版本冲突，请重新加载');
+    // 压缩不能覆盖尚不存在的修订；越界的 coversTo 与格式错误同样拒绝。
+    if (stored.kind === 'compact' && stored.coversTo > snapshot.revision) throw new SessionStoreError('invalid-entry', '会话记录格式无效');
     if (!canFollow(stored, snapshot.entries.at(-1))) throw new SessionStoreError('invalid-entry', '结束记录不符合当前会话操作');
     const record: RecordV1 = { version: 1, id: canonical, projectKey: location.projectKey, revision: revision + 1,
       time: new Date().toISOString(), entry: stored };

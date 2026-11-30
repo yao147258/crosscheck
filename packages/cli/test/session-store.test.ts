@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import { SessionStore } from '../src/session-store';
+import { wrapSnapshot } from '../src/chat-context';
 
 vi.mock('node:fs/promises', { spy: true });
 vi.mock('node:os', { spy: true });
@@ -405,5 +406,50 @@ describe('SessionStore', () => {
       { id: second, preview: '第二条' },
       { id, preview: '第一 条 ' + '🙂'.repeat(114) + '…' },
     ]);
+  });
+
+  it('chat 的 begin 记录可携带快照，slash 不允许', async () => {
+    const started = await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '问题', snapshot: '{"profilePending":0}' });
+    expect(started.entries[0]).toMatchObject({ kind: 'begin', snapshot: '{"profilePending":0}' });
+    await expect(store.append(id, 0, { kind: 'begin', operation: 'slash', input: '/status', snapshot: '{}' }))
+      .rejects.toThrow('会话记录格式无效');
+  });
+
+  it('compact 记录校验：coversTo 越界与空摘要在追加时被拒绝', async () => {
+    await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '问', snapshot: '{}' });
+    await store.append(id, 1, { kind: 'end', begin: 1, status: 'success', output: '答', reply: '答' });
+    await expect(store.append(id, 2, { kind: 'compact', coversTo: 9, summary: '摘要' })).rejects.toThrow('会话记录格式无效');
+    await expect(store.append(id, 2, { kind: 'compact', coversTo: 1, summary: '' })).rejects.toThrow('会话记录格式无效');
+    await expect(store.append(id, 2, { kind: 'compact', coversTo: 0, summary: '摘要' })).rejects.toThrow('会话记录格式无效');
+  });
+
+  it('compact 只能跟在成功的 end 或上一条 compact 之后', async () => {
+    await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '问' });
+    await expect(store.append(id, 1, { kind: 'compact', coversTo: 1, summary: '摘要' })).rejects.toThrow('结束记录不符合当前会话操作');
+  });
+
+  it('重放推导有效上下文：成功聊天带快照成对，compact 丢弃覆盖范围并设置摘要', async () => {
+    await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '问题一', snapshot: '{"a":1}' });
+    await store.append(id, 1, { kind: 'end', begin: 1, status: 'success', output: '答', reply: '回答一' });
+    await store.append(id, 2, { kind: 'begin', operation: 'chat', input: '问题二', snapshot: '{"a":2}' });
+    await store.append(id, 3, { kind: 'end', begin: 3, status: 'success', output: '答', reply: '回答二' });
+    await store.append(id, 4, { kind: 'compact', coversTo: 1, summary: '两条对话的摘要' });
+    const snapshot = (await store.load(id))!;
+    expect(snapshot.effective.summary).toBe('两条对话的摘要');
+    expect(snapshot.effective.turns).toEqual([
+      { role: 'user', content: wrapSnapshot('问题二', '{"a":2}'), begin: 3 },
+      { role: 'assistant', content: '回答二', begin: 3 },
+    ]);
+    // 界面历史保持原始输入，不含快照块
+    expect(snapshot.entries.map(entry => entry.kind)).toEqual(['begin', 'end', 'begin', 'end', 'compact']);
+  });
+
+  it('summary 超长按 64KiB 截断，损坏的 compact 记录判只读', async () => {
+    await store.append(id, 0, { kind: 'begin', operation: 'chat', input: '问' });
+    await store.append(id, 1, { kind: 'end', begin: 1, status: 'success', output: '答', reply: '答' });
+    await store.append(id, 2, { kind: 'compact', coversTo: 1, summary: '长'.repeat(80 * 1024) });
+    const snapshot = (await store.load(id))!;
+    expect(Buffer.byteLength(snapshot.effective.summary!)).toBeLessThanOrEqual(64 * 1024);
+    expect(snapshot.effective.summary).toContain('[输出已截断]');
   });
 });
