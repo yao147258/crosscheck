@@ -1,8 +1,9 @@
-import type { ProfileFile } from '@crosscheck/core';
+import type { ProfileFile, UserEnvironmentInput } from '@crosscheck/core';
 import { Box, Text, render, useApp, useBoxMetrics, useCursor, useInput, useWindowSize, type DOMElement } from 'ink';
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App } from './app';
 import type { ReviewEnv } from './context';
+import { EnvAskForm } from './env-ask';
 import { formatTime, safeText, SessionHeader, type SessionInfo } from './header';
 import { initialRoute, type ReviewView } from './routes';
 
@@ -49,6 +50,8 @@ export interface RunSessionOptions {
   chatReply: (text: string, snapshot: string | undefined, signal: AbortSignal, onProgress?: SessionProgress, registerSettle?: RegisterSessionSettle) => Promise<string>;
   /** 业务结果提交成功后由宿主登记本轮消息对；snapshot 原样透传。 */
   commitChat?: (input: string, snapshot: string | undefined, reply: string) => void;
+  /** 宿主登记环境询问处理器；传入 undefined 注销。会话挂载时登记、卸载时注销。 */
+  registerAsk?: (handler: ((request: { candidates: string[] }) => Promise<UserEnvironmentInput[] | undefined>) | undefined) => void;
   resetSession: () => void;
   loadSessionUsage: () => Promise<string>;
   /** 开关终端鼠标上报；聊天界面启用以响应滚轮，进入审核界面时关闭。 */
@@ -120,6 +123,16 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     args: Extract<SlashCommandResult, { kind: 'review' }>['args'];
     close: (error?: Error, cancelled?: boolean) => void;
   }>();
+  // 环境询问接管：命令执行中经 registerAsk 打开表单，resolve 前先清状态保证接结果即卸载。
+  const [ask, setAsk] = useState<{ request: { candidates: string[] }; resolve: (answer: UserEnvironmentInput[] | undefined) => void }>();
+  const askActive = useRef(false);
+  useEffect(() => {
+    options.registerAsk?.((request) => new Promise((resolve) => {
+      askActive.current = true;
+      setAsk({ request, resolve: (answer) => { askActive.current = false; setAsk(undefined); resolve(answer); } });
+    }));
+    return () => options.registerAsk?.(undefined);
+  }, [options.registerAsk]);
   // 会话交互选择：斜杠命令返回候选后由 ↑/↓ 与 Enter 驱动，Enter 按所选 ID 重新提交命令。
   // ref 同步跟踪最新候选：连续按键事件可能先于 React 重渲染到达，仅用状态会让下一次
   // Enter 仍落在已关闭的候选上，误提交所选会话。
@@ -156,10 +169,10 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     return () => clearInterval(timer);
   }, [busy]);
   useEffect(() => {
-    if (review) return;
+    if (review || ask) return;
     options.mouseTracking?.(true);
     return () => options.mouseTracking?.(false);
-  }, [review, options.mouseTracking]);
+  }, [review, ask, options.mouseTracking]);
   const append = (role: ChatMessage['role'], content: string) => setMessages((items) => [...items, { role, content }]);
   const cancel = useCallback(() => {
     externalAbort.current = true;
@@ -172,7 +185,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     return () => options.signal?.removeEventListener('abort', cancel);
   }, [options.signal, cancel]);
   const submit = async (text: string) => {
-    if (operation.current || reviewActive.current || externalAbort.current) return;
+    if (operation.current || reviewActive.current || askActive.current || externalAbort.current) return;
     const controller = new AbortController();
     let activeController = controller;
     operation.current = controller;
@@ -356,7 +369,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   // 把终端真实光标定位进输入框：空闲时显示在输入文本末尾，busy 或进入审核时隐藏。
   // useCursor 要求在渲染期间调用（经 useInsertionEffect 在 commit 阶段传播）。
   const cursor = useCursor();
-  if (busy || review || reviewActive.current) cursor.setCursorPosition(undefined);
+  if (busy || review || ask || reviewActive.current) cursor.setCursorPosition(undefined);
   else {
     // 显示宽度：CJK 等全角字符按 2 列计，近似值足够光标定位。
     // 光标 x 按光标前子串的显示宽度计算，与输入光标位置一致。
@@ -370,6 +383,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   }
   useInput((value, key) => {
     if (reviewActive.current) return;
+    if (askActive.current) return;
     // 鼠标事件一律不进入输入框；滚轮按固定行数翻看。
     const mouse = MOUSE.exec(value);
     if (mouse) {
@@ -456,6 +470,11 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       updateCaret(caretRef.current + inserted.length);
     }
   });
+  if (ask) return <EnvAskForm
+    candidates={ask.request.candidates}
+    onSubmit={(environments) => ask.resolve(environments)}
+    onCancel={() => ask.resolve(undefined)}
+    onAbort={() => { operation.current?.abort(); ask.resolve(undefined); }} />;
   if (review) return <App env={review.env} initial={initialRoute(review.args.view, review.args.modules?.[0], review.args.runId, review.args.only)} onExitToParent={review.close} />;
   // 滚动条：按可视比例计算滑块长度，按已翻看位置计算滑块起点。
   const thumb = maxScroll > 0 ? Math.max(1, Math.round(viewport * viewport / height)) : 0;

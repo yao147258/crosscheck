@@ -1,4 +1,4 @@
-import { Approvals, ArtifactStore, loadUserModelConfig, loadUserModelConfigSnapshot, resolveReviewer, UserModelConfigError, type ProfileFile, type UserModelConfig, type UserModelConfigSnapshot } from '@crosscheck/core';
+import { Approvals, ArtifactStore, loadUserModelConfig, loadUserModelConfigSnapshot, resolveReviewer, UserModelConfigError, type ProfileFile, type UserEnvironmentInput, type UserModelConfig, type UserModelConfigSnapshot } from '@crosscheck/core';
 import { atGenerateBoundary, builtinFactories, callWithFallback, createUsageObservationScope, estimateTokens, outputTokenLimitForEstimate, parseModelRef, readUsage, reportProgress, waitForRetry, withProgress, type ModelCandidate, type TokenUsage } from '@crosscheck/models';
 import { randomUUID } from 'node:crypto';
 import { createEditorHost, createOpener, escapeTerminalLine, isSessionCancellation, loadHomeSummary, loadStatus, ReviewSession, runSession, type ChatMessage, type RegisterSessionSettle, type SessionPersistence, type SessionProgress, type SlashCommandResult } from '@crosscheck/tui';
@@ -168,7 +168,8 @@ export function createSlashDispatcher(deps: CommandDependencies, session?: Sessi
   return createDispatcher(deps, session, session && sessionUsage(session, deps));
 }
 
-function createDispatcher(deps: CommandDependencies, session?: SessionState, usage?: ReturnType<typeof sessionUsage>, store = session && new SessionStore(session.project, deps.userConfigHome)) {
+function createDispatcher(deps: CommandDependencies, session?: SessionState, usage?: ReturnType<typeof sessionUsage>, store = session && new SessionStore(session.project, deps.userConfigHome),
+  ask?: { current: ((request: { candidates: string[] }) => Promise<UserEnvironmentInput[] | undefined>) | undefined }) {
   // 命令日志与模型/工具执行提示都实时推给会话界面，最终输出仍随结果返回。
   return (tokens: string[], signal: AbortSignal, onProgress?: SessionProgress, registerSettle?: RegisterSessionSettle): Promise<SlashCommandResult> =>
     withProgress(onProgress, () => dispatch(tokens, signal, onProgress, registerSettle));
@@ -267,7 +268,8 @@ function createDispatcher(deps: CommandDependencies, session?: SessionState, usa
     }
     let pending: ProfileFile[] | undefined;
     const commandDeps = tokens[0] === 'init'
-      ? { ...deps, init: { deferReview: (only: ProfileFile[]) => { pending = only; } } }
+      ? { ...deps, init: { ...deps.init, deferReview: (only: ProfileFile[]) => { pending = only; },
+          ask: (request: { candidates: string[] }) => ask ? ask.current?.(request) ?? Promise.resolve(undefined) : Promise.resolve(undefined) } }
       : deps;
     const lines: string[] = [];
     const argv = session && projectCommands.has(tokens[0]!) && projectIndex < 0 ? [...tokens, '--project', session.project] : tokens;
@@ -464,6 +466,8 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
   const store = new SessionStore(state.project, deps.userConfigHome);
   const usage = sessionUsage(state, deps);
   const chatConfigs: ChatConfigSnapshots = new WeakMap();
+  // 环境询问槽位：会话组件挂载后经 registerAsk 登记，init 命令经 dispatcher 注入 deps.init.ask。
+  const askSlot: { current: ((request: { candidates: string[] }) => Promise<UserEnvironmentInput[] | undefined>) | undefined } = { current: undefined };
   // TUI 在业务结果提交成功后调用；消息对带快照块进入宿主有效上下文。
   const commitChat = (input: string, snapshot: string | undefined, reply: string) => {
     const begin = state.lastChatBegin;
@@ -482,7 +486,8 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
     slashCommands: sessionSlashCommands,
     signal: sig,
     tokenize: tokenizeCommand,
-    runSlashCommand: createDispatcher(deps, state, usage, store),
+    runSlashCommand: createDispatcher(deps, state, usage, store, askSlot),
+    registerAsk: (handler) => { askSlot.current = handler; },
     persistence: createPersistence(state, store, deps, chatConfigs),
     commitChat,
     resetSession: () => { Object.assign(state, { currentId: randomUUID(), revision: 0, readonly: false, context: { turns: [] }, lastChatBegin: undefined, pendingCompaction: undefined }); },
