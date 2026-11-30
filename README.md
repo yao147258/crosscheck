@@ -30,7 +30,7 @@ pnpm --filter crosscheck exec crosscheck --help
 
 `init`、`profile`、`reqs`、`plan`、`review` 不再是独立命令：无参数运行 `crosscheck` 进入交互会话后使用 `/init`、`/profile`、`/reqs`、`/plan`、`/review`，参数与行为保持一致（见下文）。独立入口传入这些命令会报错退出 2 并提示会话用法。
 
-无参数运行 `crosscheck`（stdin 和 stdout 均需 TTY）进入常驻会话。输入 `/init`、`/profile`、`/reqs`、`/plan`、`/review`、`/run`、`/report`、`/impact`、`/status`、`/usage`、`/help`、`/clear` 或 `/exit`；参数与原独立命令相同，含空格的路径用引号包围，例如 `/review cases --project "E:/my project"`。输入以 `/` 开头时输入框下方显示匹配命令与描述，Tab 在匹配命令间循环补全。←/→ 在输入文本内移动光标，输入、退格与 Delete 都发生在光标处；↑/↓ 仍用于滚动与候选选择。每次进入审核都会重新读取对应项目的确认记录，`q` 或顶层 `Esc` 返回聊天。命令执行失败只显示退出码，不结束会话。运行中 Ctrl+C 请求取消并等待清理；空闲时使用 `/exit` 退出。
+无参数运行 `crosscheck`（stdin 和 stdout 均需 TTY）进入常驻会话。输入 `/init`、`/profile`、`/reqs`、`/plan`、`/review`、`/run`、`/report`、`/impact`、`/status`、`/usage`、`/sessions`、`/resume`、`/help`、`/clear` 或 `/exit`；参数与命令用法一致，含空格的路径用引号包围，例如 `/review cases --project "E:/my project"`。输入以 `/` 开头时输入框下方显示匹配命令与描述，Tab 在匹配命令间循环补全。←/→ 在输入文本内移动光标，输入、退格与 Delete 都发生在光标处；↑/↓ 仍用于滚动与候选选择。每次进入审核都会重新读取对应项目的确认记录，`q` 或顶层 `Esc` 返回聊天。命令执行失败只显示退出码，不结束会话。运行中 Ctrl+C 请求取消并等待清理；空闲时使用 `/exit` 退出。
 
 **环境信息补全：** `/init` 或 `/profile` 合成 environments 时若无可用环境（探索未发现可推导 baseURL 的事实），且当前为交互会话，生成会暂停并打开环境信息表单：从笔记与事实提取的候选 URL 可直接选用，也可手动输入环境名称与 baseURL（健康检查默认取 baseURL，可改）。提交后生成按答案继续；Esc 跳过询问则按无环境草稿继续，guardrails 因无 allowedHosts 来源而生成失败；Ctrl+C 中断整个命令。用户提供的答案直接进入画像草稿，仍需人工在审核中确认；无宿主询问能力时不询问，行为与既往一致。答案会随模型上下文脱敏，但由用户自行输入的值不保证被识别为秘密。
 
