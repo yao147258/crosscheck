@@ -61,7 +61,7 @@ export function parseArgs(args: string[]): CliArgs {
   if (args.length === 0) return { command: 'session', project: process.cwd(), open: false };
   if (args.length === 1 && ['--help', '-h', 'help'].includes(args[0]!)) return { command: 'help', project: process.cwd(), open: false };
   const command = args[0] as Command;
-  if (!COMMANDS.includes(command)) throw new Error('请选择 init、profile、reqs、plan、review、run、report 或 impact；使用 --help 查看参数');
+  if (!COMMANDS.includes(command)) throw new Error('请选择 run、report 或 impact，或无参数进入交互会话；init、profile、reqs、plan、review 仅在交互会话中使用；使用 --help 查看参数');
   const result: CliArgs = { command, project: process.cwd(), open: false, ...(command === 'impact' ? { since: 'HEAD', json: false } : {}) };
   const seen = new Set<string>();
   let index = 1;
