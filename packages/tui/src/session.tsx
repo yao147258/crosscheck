@@ -5,6 +5,7 @@ import { createElement, useCallback, useEffect, useMemo, useRef, useState } from
 import { App } from './app';
 import type { ReviewEnv } from './context';
 import { EnvAskForm } from './env-ask';
+import { StepFailedForm } from './step-failed';
 import { formatTime, safeText, SessionHeader, type SessionInfo } from './header';
 import { initialRoute, type ReviewView } from './routes';
 
@@ -60,6 +61,8 @@ export interface RunSessionOptions {
   commitChat?: (input: string, snapshot: string | undefined, reply: string) => void | Promise<void>;
   /** 宿主登记环境询问处理器；传入 undefined 注销。会话挂载时登记、卸载时注销。 */
   registerAsk?: (handler: ((request: { candidates: string[] }) => Promise<UserEnvironmentInput[] | undefined>) | undefined) => void;
+  /** 宿主登记模型阶段失败询问处理器；传入 undefined 注销。allowSkip 表示多步骤合成可跳过继续。 */
+  registerFailure?: (handler: ((info: { title: string; reason: string; detail: string; allowSkip: boolean }) => Promise<'retry' | 'skip' | 'abort'>) | undefined) => void;
   resetSession: () => void;
   loadSessionUsage: () => Promise<string>;
   /** 开关终端鼠标上报；聊天界面启用以响应滚轮，进入审核界面时关闭。 */
@@ -141,6 +144,14 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     }));
     return () => options.registerAsk?.(undefined);
   }, [options.registerAsk]);
+  // 失败询问接管：命令模型阶段失败时打开处置界面，选择后命令按决定继续或收尾。
+  const [failure, setFailure] = useState<{ info: { title: string; reason: string; detail: string; allowSkip: boolean }; resolve: (decision: 'retry' | 'skip' | 'abort') => void }>();
+  useEffect(() => {
+    options.registerFailure?.((info) => new Promise((resolve) => {
+      setFailure({ info, resolve: (decision) => { setFailure(undefined); resolve(decision); } });
+    }));
+    return () => options.registerFailure?.(undefined);
+  }, [options.registerFailure]);
   // 会话交互选择：斜杠命令返回候选后由 ↑/↓ 与 Enter 驱动，Enter 按所选 ID 重新提交命令。
   // ref 同步跟踪最新候选：连续按键事件可能先于 React 重渲染到达，仅用状态会让下一次
   // Enter 仍落在已关闭的候选上，误提交所选会话。
@@ -502,6 +513,9 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     onSubmit={(environments) => ask.resolve(environments)}
     onCancel={() => ask.resolve(undefined)}
     onAbort={() => { operation.current?.abort(); ask.resolve(undefined); }} />;
+  if (failure) return <StepFailedForm
+    title={failure.info.title} reason={failure.info.reason} detail={failure.info.detail} allowSkip={failure.info.allowSkip}
+    onDecision={(decision) => failure.resolve(decision)} />;
   if (review) return <App env={review.env} initial={initialRoute(review.args.view, review.args.modules?.[0], review.args.runId, review.args.only)} onExitToParent={review.close} />;
   // 滚动条：按可视比例计算滑块长度，按已翻看位置计算滑块起点。
   const thumb = maxScroll > 0 ? Math.max(1, Math.round(viewport * viewport / height)) : 0;

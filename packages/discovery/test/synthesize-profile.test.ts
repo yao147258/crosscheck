@@ -379,4 +379,72 @@ describe('synthesizeProfile', () => {
     // 重跑确实发生：两次 environments 生成调用
     expect(model.doGenerateCalls).toHaveLength(6);
   });
+
+  it('步骤失败时询问宿主，回答重试则重跑该步骤', async () => {
+    const model = scriptedModel([ALL_STEPS[0]!, { error: new Error('模型不可用') }, ALL_STEPS[1]!, ALL_STEPS[2]!, ALL_STEPS[3]!, ALL_STEPS[4]!]);
+    const asks: unknown[] = [];
+    const result = await synthesizeProfile({ ...options(model), onStepFailed: async (info) => { asks.push(info); return 'retry'; } });
+    expect(asks).toEqual([{ files: ['auth.yaml'], reason: 'model-error', detail: '模型不可用' }]);
+    expect(model.doGenerateCalls).toHaveLength(6);
+    expect(result.steps[1]).toMatchObject({ files: ['auth.yaml'], status: 'generated' });
+    expect(result.crossCheck).toEqual([]);
+    expect(result.interrupted).toBe(false);
+  });
+
+  it('重试时把检查点回放消息传给重跑的模型调用', async () => {
+    const model = scriptedModel([ALL_STEPS[0]!, { error: new Error('模型不可用') }, ALL_STEPS[1]!, ...ALL_STEPS.slice(2)]);
+    const saved: { messages?: unknown } = {};
+    const checkpoint = { save: async (event: { messages?: unknown }) => { saved.messages = event.messages; }, clear: async () => {} };
+    let calls = 0;
+    const result = await synthesizeProfile({ ...options(model),
+      checkpointForStep: async () => {
+        calls++;
+        // 第 3 次是 auth 步骤失败后的重试：返回保存的对话加恢复标记，模拟检查点续跑
+        if (calls === 3) {
+          return { resumeMessages: [...(saved.messages as never[] ?? []), { role: 'user', content: '恢复标记' }] as never, checkpoint } as never;
+        }
+        return { checkpoint } as never;
+      },
+      onStepFailed: async () => 'retry',
+    });
+    expect(calls).toBe(6);
+    expect(JSON.stringify(model.doGenerateCalls[2]!.prompt)).toContain('恢复标记');
+    expect(result.steps[1]).toMatchObject({ status: 'generated' });
+    expect(result.crossCheck).toEqual([]);
+  });
+
+  it('宿主回答跳过时步骤记失败并继续后续步骤', async () => {
+    const model = scriptedModel([ALL_STEPS[0]!, { error: new Error('模型不可用') }, ...ALL_STEPS.slice(2)]);
+    const result = await synthesizeProfile({ ...options(model), onStepFailed: async () => 'skip' });
+    expect(model.doGenerateCalls).toHaveLength(5);
+    expect(result.steps[1]).toMatchObject({ status: 'failed', detail: expect.stringContaining('model-error') });
+    expect(result.generated['guardrails.yaml']).toBeDefined();
+    expect(result.crossCheck).toEqual(['缺少 auth.yaml']);
+    expect(result.interrupted).toBe(false);
+  });
+
+  it('宿主回答中断时按中断收尾，后续步骤不再调用模型', async () => {
+    const model = scriptedModel([ALL_STEPS[0]!, { error: new Error('模型不可用') }]);
+    const result = await synthesizeProfile({ ...options(model), onStepFailed: async () => 'abort' });
+    expect(model.doGenerateCalls).toHaveLength(2);
+    expect(result.steps[1]).toMatchObject({ status: 'failed', detail: expect.stringContaining('model-error') });
+    expect(result.steps.slice(2).every((step) => step.status === 'failed' && step.detail?.includes('interrupted'))).toBe(true);
+    expect(result.interrupted).toBe(true);
+    expect(result.crossCheck).toEqual(['缺少 auth.yaml', '缺少 api-catalog.yaml', '缺少 pages.yaml', '缺少 data-model.yaml', '缺少 fixtures.yaml', '缺少 guardrails.yaml']);
+  });
+
+  it('中断导致的失败不触发询问', async () => {
+    const controller = new AbortController();
+    const model = scriptedModel([ALL_STEPS[0]!, { hang: true }]);
+    const onStepFailed = vi.fn(async () => 'retry' as const);
+    const running = synthesizeProfile({ ...options(model), onStepFailed, signal: controller.signal });
+    try {
+      await vi.waitFor(() => expect(model.doGenerateCalls).toHaveLength(2));
+    } finally {
+      controller.abort();
+    }
+    const result = await running;
+    expect(onStepFailed).not.toHaveBeenCalled();
+    expect(result.interrupted).toBe(true);
+  });
 });

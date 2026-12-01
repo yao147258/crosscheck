@@ -44,14 +44,24 @@ export async function planCommand(args: CliArgs, log: (s: string) => void, deps:
       config: contentHash(config), clauses: contentHash(ready), knownCases: contentHash(approved), profile: contentHash(profile),
       models: contentHash(models.map((c) => c.ref)), system: contentHash(PLAN_SYSTEM),
     }) };
-    const resume = await loadStageCheckpoint(stage);
-    const result = await generateCases({
-      module, clauses: ready, approvals, profile, knownCases: approved, models,
-      budget: resume ? BudgetTracker.resume(config.budget.perCase, resume.budgetSnapshot) : new BudgetTracker(config.budget.perCase),
-      resumeMessages: resume?.messages, checkpoint: stageCheckpointHooks(stage),
-      signal: sig, resilience: deps.resilience,
-      usageObserver: createCommandUsageObserver(args.project, 'plan', 'planner', config.pricing, deps, log), usageObservationScope,
-    }).catch((error: unknown) => { throw new Error(redactor.text(error instanceof Error ? error.message : '模型调用失败')); });
+    const attempt = async () => {
+      const resume = await loadStageCheckpoint(stage);
+      return generateCases({
+        module, clauses: ready, approvals, profile, knownCases: approved, models,
+        budget: resume ? BudgetTracker.resume(config.budget.perCase, resume.budgetSnapshot) : new BudgetTracker(config.budget.perCase),
+        resumeMessages: resume?.messages, checkpoint: stageCheckpointHooks(stage),
+        signal: sig, resilience: deps.resilience,
+        usageObserver: createCommandUsageObserver(args.project, 'plan', 'planner', config.pricing, deps, log), usageObservationScope,
+      }).catch((error: unknown) => { throw new Error(redactor.text(error instanceof Error ? error.message : '模型调用失败')); });
+    };
+    let result = await attempt();
+    // 失败询问宿主（单任务无跳过语义，skip 与 abort 都结束重试）；重试经检查点从失败轮次恢复。
+    while (result.status !== 'done' && result.reason !== 'interrupted' && !sig.aborted && deps.failurePrompt) {
+      // 失败详情可能回显上游错误正文，交给宿主前先按已知密钥脱敏。
+      const decision = await deps.failurePrompt({ title: `用例规划（模块 ${module}）`, reason: result.reason, detail: redactor.text(result.detail) });
+      if (decision !== 'retry') break;
+      result = await attempt();
+    }
     sig.throwIfAborted();
     if (result.status !== 'done') { log(redactor.text(`用例生成未完成（${result.reason}）：${result.detail}；未修改用例文件`)); return 2; }
     const merged = mergeDrafts(approved, redactor.value(result.output));

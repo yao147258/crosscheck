@@ -115,7 +115,6 @@ async function generateNotes(args: CliArgs, log: Logger, deps: CommandDependenci
     previous: contentHash(args.refresh && existing !== undefined ? existing : null),
     diagnostics: contentHash(walk.diagnostics),
   }) };
-  const resume = await loadStageCheckpoint(stage);
   const errors: string[] = [];
   const resilience = { ...deps.resilience, onAttemptError: (event: { ref: string; attempt: number; error: unknown; retryable: boolean }) => {
     try { deps.resilience?.onAttemptError?.(event); } catch { /* 外部观察者不得干扰记录。 */ }
@@ -134,17 +133,29 @@ async function generateNotes(args: CliArgs, log: Logger, deps: CommandDependenci
       await appendFile(path.join(dir, 'init-errors.jsonl'), `${errors.join('\n')}\n`, { mode: 0o600 });
     } catch { try { (deps.usageContext?.warn ?? log)('init 诊断日志写入失败'); } catch { /* 日志不得影响业务结果。 */ } }
   };
-  const result = await withCliProgress((line) => log(redactor.text(line)), () => synthesizeNotes({
-    projectRoot: args.project, files: walk.files, diagnostics: walk.diagnostics.map((line) => redactor.text(line)),
-    previous: args.refresh && existing !== undefined ? redactor.text(existing) : undefined,
-    clean: (text) => redactor.text(text),
-    models, budget: resume ? () => BudgetTracker.resume(config.budget.discovery, resume.budgetSnapshot) : () => new BudgetTracker(config.budget.discovery),
-    resumeMessages: resume?.messages, checkpoint: stageCheckpointHooks(stage), signal: sig, resilience,
-    usageObserver: createCommandUsageObserver(args.project, 'init', 'extractor', config.pricing, deps, log), usageObservationScope,
-  })).catch((error: unknown) => {
-    if (sig.aborted && (error === sig.reason || error instanceof Error && error.name === 'AbortError')) throw error;
-    throw new Error(redactor.text(error instanceof Error ? error.message : '模型调用失败'));
-  }).finally(writeDiagnostics);
+  const attemptNotes = async () => {
+    const resume = await loadStageCheckpoint(stage);
+    return withCliProgress((line) => log(redactor.text(line)), () => synthesizeNotes({
+      projectRoot: args.project, files: walk.files, diagnostics: walk.diagnostics.map((line) => redactor.text(line)),
+      previous: args.refresh && existing !== undefined ? redactor.text(existing) : undefined,
+      clean: (text) => redactor.text(text),
+      models, budget: resume ? () => BudgetTracker.resume(config.budget.discovery, resume.budgetSnapshot) : () => new BudgetTracker(config.budget.discovery),
+      resumeMessages: resume?.messages, checkpoint: stageCheckpointHooks(stage), signal: sig, resilience,
+      usageObserver: createCommandUsageObserver(args.project, 'init', 'extractor', config.pricing, deps, log), usageObservationScope,
+    })).catch((error: unknown) => {
+      if (sig.aborted && (error === sig.reason || error instanceof Error && error.name === 'AbortError')) throw error;
+      throw new Error(redactor.text(error instanceof Error ? error.message : '模型调用失败'));
+    });
+  };
+  let result = await attemptNotes();
+  // 失败询问宿主（单任务无跳过语义，skip 与 abort 都结束重试）；重试经检查点从失败轮次恢复。
+  while (result.status !== 'done' && !result.interrupted && !sig.aborted && deps.failurePrompt) {
+    // 失败详情可能回显上游错误正文，交给宿主前先按已知密钥脱敏。
+    const decision = await deps.failurePrompt({ title: '项目笔记生成', reason: result.reason, detail: redactor.text(result.detail) });
+    if (decision !== 'retry') break;
+    result = await attemptNotes();
+  }
+  await writeDiagnostics();
   sig.throwIfAborted();
   if (result.status !== 'done') {
     log(redactor.text(`笔记生成失败：${result.detail}`));

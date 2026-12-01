@@ -85,3 +85,17 @@ it('--refresh 下旧笔记变化时检查点失效并从头开始', async () => 
   expect(log.join('\n')).toMatch(/检查点失效（previous 已变化）/);
   expect(JSON.stringify(second.doGenerateCalls[0]?.prompt)).not.toContain('上次运行在第');
 });
+
+it('init 笔记阶段失败经宿主询问重试成功', async () => {
+  const { root, home } = await makeProject();
+  const model = scriptedModel([{ error: new Error('上游过载') }, { toolCalls: [{ name: 'finish', input: { markdown: NOTES } }] }]);
+  const asks: Array<{ title: string; reason: string; detail: string }> = [];
+  const deps = { userConfigHome: home, resilience: { retries: 0 }, modelOptions: { env: {}, factories: { openai: () => model } },
+    failurePrompt: async (info: { title: string; reason: string; detail: string }) => { asks.push(info); return 'retry' as const; } };
+  expect(await initCommand(argsOf(root), () => {}, deps)).toBe(0);
+  expect(asks).toEqual([{ title: '项目笔记生成', reason: 'model-error', detail: '上游过载' }]);
+  expect(model.doGenerateCalls).toHaveLength(2);
+  // 重试从检查点恢复：第二次请求带续跑消息
+  expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).toContain('上次运行在第 0 轮');
+  expect(await readdir(path.join(root, '.crosscheck', 'checkpoints'))).toEqual([]);
+});

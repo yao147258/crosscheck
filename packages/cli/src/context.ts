@@ -11,6 +11,8 @@ export type CommandDependencies = Pick<RunSuiteOptions, 'modelOptions' | 'resili
   /** 会话内 /init 使用：提供后 init 不自己打开审核，而是把待确认画像交给会话；ask 用于 environments 缺失时的表单询问。 */
   init?: { deferReview?: (only: ProfileFile[]) => void; disableResponseStorage?: boolean;
     ask?: (request: { candidates: string[] }) => Promise<UserEnvironmentInput[] | undefined> };
+  /** 模型阶段失败时的宿主询问（会话内弹出失败详情与选项）；不提供时命令按既往行为失败退出。 */
+  failurePrompt?: (info: { title: string; reason: string; detail: string }) => Promise<'retry' | 'skip' | 'abort'>;
 };
 
 export function createCommandUsageObserver(

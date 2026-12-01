@@ -8,6 +8,7 @@ import { initialRoute, type ReviewView } from './routes';
 
 export { App } from './app';
 export { EnvAskForm, type EnvAskProps } from './env-ask';
+export { StepFailedForm, type StepFailedProps } from './step-failed';
 export * from './session';
 export * from './routes';
 export type { ReviewEnv } from './context';

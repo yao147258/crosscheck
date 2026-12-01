@@ -47,6 +47,8 @@ export interface SynthesizeProfileOptions {
   usageObservationScope?: RunAgentOptions<unknown>['usageObservationScope'];
   /** environments 步骤产出空集合或失败时询问宿主；返回用户补充的环境信息则重跑该步骤，undefined 时维持现状。 */
   onEnvironmentsMissing?: () => Promise<UserEnvironmentInput[] | undefined>;
+  /** 步骤失败时询问宿主处置；不提供时保持既往行为（记失败并继续后续步骤）。中断导致的失败不询问。 */
+  onStepFailed?: (info: StepFailureInfo) => Promise<StepFailureDecision>;
   /** 每个合成步骤的检查点；参数为该步骤待生成的画像文件名。budget 非空时该步骤用它代替 options.budget()。 */
   checkpointForStep?: (files: ProfileFile[]) => Promise<{ resumeMessages?: ModelMessage[]; budget?: BudgetTracker; checkpoint: RunAgentCheckpoint } | undefined>;
 }
@@ -57,6 +59,15 @@ export interface SynthesizeProfileResult {
   crossCheck: string[];
   interrupted: boolean;
 }
+
+/** 步骤失败信息；宿主据此向用户展示失败原因并询问处置。 */
+export interface StepFailureInfo {
+  files: ProfileFile[];
+  reason: string;
+  detail: string;
+}
+/** 失败处置：retry 重跑本步骤（经检查点从失败轮次恢复），skip 跳过继续后续步骤，abort 中断整个合成。 */
+export type StepFailureDecision = 'retry' | 'skip' | 'abort';
 
 function validateSources(output: Record<string, unknown>, facts: DiscoveryFact[]) {
   const matches = (a: DiscoverySource, b: DiscoverySource) => a.file === b.file && a.line === b.line && a.excerpt === b.excerpt;
@@ -86,7 +97,9 @@ export async function synthesizeProfile(options: SynthesizeProfileOptions): Prom
   const steps: SynthesisStepReport[] = [];
   let interrupted = options.signal?.aborted ?? false;
 
-  for (const step of SYNTHESIS_STEPS) {
+  // index 循环：步骤失败且宿主选择重试时回退同一步骤，重跑经 checkpointForStep 从失败轮次恢复。
+  for (let index = 0; index < SYNTHESIS_STEPS.length; index++) {
+    const step = SYNTHESIS_STEPS[index]!;
     const pending = step.files.filter((file) => !Object.hasOwn(options.existing, file));
     if (pending.length === 0) {
       steps.push({ files: step.files, status: 'skipped' });
@@ -134,7 +147,13 @@ export async function synthesizeProfile(options: SynthesizeProfileOptions): Prom
       }
       steps.push({ files: pending, status: 'generated' });
     } else {
-      if (result.reason === 'interrupted') interrupted = true;
+      if (result.reason === 'interrupted') { interrupted = true; steps.push({ files: pending, status: 'failed', detail: `${result.reason}：${result.detail}` }); continue; }
+      // 失败询问宿主：retry 回退本步骤重跑，skip 记失败继续，abort 按中断收尾；无回调或已中止时保持既往行为。
+      if (options.onStepFailed && !options.signal?.aborted) {
+        const decision = await options.onStepFailed({ files: pending, reason: result.reason, detail: result.detail });
+        if (decision === 'retry') { index--; continue; }
+        if (decision === 'abort') { interrupted = true; steps.push({ files: pending, status: 'failed', detail: `${result.reason}：${result.detail}` }); continue; }
+      }
       steps.push({ files: pending, status: 'failed', detail: `${result.reason}：${result.detail}` });
     }
   }

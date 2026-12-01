@@ -1,6 +1,6 @@
 import { BudgetTracker } from '@crosscheck/core';
 import { builtinFactories, createUsageObservationScope, withProgress, type ProgressListener, type ToolCallDisplay, type UsageAttempt } from '@crosscheck/models';
-import { generateText, type ModelMessage } from 'ai';
+import { APICallError, generateText, type ModelMessage } from 'ai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { ContextManager, createModelSummarizer, defineTool, runAgent, type RunAgentOptions } from '../src/index';
@@ -487,6 +487,22 @@ describe('runAgent', () => {
   it('所有模型都失败时判为 model-error', async () => {
     const { options } = opts([{ error: new Error('401') }]);
     expect(await runAgent(options)).toMatchObject({ status: 'blocked', reason: 'model-error' });
+  });
+
+  it('APICallError 失败的 detail 携带 HTTP 状态码前缀', async () => {
+    const { options } = opts([{ error: new APICallError({
+      message: 'Our servers are currently overloaded. Please try again later.',
+      url: 'https://example.invalid', requestBodyValues: {}, statusCode: 529, isRetryable: true,
+    }) }]);
+    expect(await runAgent(options)).toMatchObject({
+      status: 'blocked', reason: 'model-error',
+      detail: 'HTTP 529：Our servers are currently overloaded. Please try again later.',
+    });
+  });
+
+  it('无状态码的普通错误 detail 不加前缀', async () => {
+    const { options } = opts([{ error: new Error('连接被重置') }]);
+    expect(await runAgent(options)).toMatchObject({ status: 'blocked', reason: 'model-error', detail: '连接被重置' });
   });
 
   it('上报每次调用的 token 用量', async () => {

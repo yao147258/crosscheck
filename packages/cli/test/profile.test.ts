@@ -440,3 +440,13 @@ it('画像合成使用 discovery 预算，不受 perCase 收紧影响', async ()
   for (const name of Object.keys(FILES)) expect(await readProfileFile(artifacts, name as keyof typeof FILES)).toMatchObject({ present: true, ok: true });
   expect(logs.join('\n')).not.toContain('预算耗尽');
 });
+
+it('合成步骤失败时询问宿主，回答重试则重跑该步骤', async () => {
+  const { root } = await project(true);
+  const model = scriptedModel([EXPLORE, STEPS[0]!, { error: new Error('上游过载') }, STEPS[1]!, STEPS[2]!, STEPS[3]!, STEPS[4]!]);
+  const asks: Array<{ title: string; reason: string; detail: string }> = [];
+  const code = await cliMain(['profile', '--project', root], { log: () => {}, dependencies: { ...deps(model), failurePrompt: async (info) => { asks.push(info); return 'retry'; } } });
+  expect(code).toBe(0);
+  expect(asks).toEqual([{ title: '画像合成（auth.yaml）', reason: 'model-error', detail: '上游过载' }]);
+  expect(model.doGenerateCalls).toHaveLength(7);
+});

@@ -1,6 +1,6 @@
 import type { BudgetLimits, BudgetTracker } from '@crosscheck/core';
 import { atGenerateBoundary, callWithFallback, createUsageObservationScope, outputTokenLimitForEstimate, reportProgress, reportToolCall, summarizeInput, usageOf, type ModelCandidate, type ResilienceOptions, type TokenUsage, type UsageObservationScope, type UsageObserver } from '@crosscheck/models';
-import { generateText, jsonSchema, tool, type ModelMessage, type ToolSet } from 'ai';
+import { APICallError, generateText, jsonSchema, tool, type ModelMessage, type ToolSet } from 'ai';
 import { z } from 'zod';
 
 export type { ModelMessage };
@@ -321,7 +321,9 @@ async function runAgentLoop<O>(opts: RunAgentOptions<O>, scope: UsageObservation
       if (hostFailed) throw hostError;
       const stopped = stop(genSignal);
       if (stopped) return blocked(stopped.reason, stopped.detail);
-      return blocked('model-error', err instanceof Error ? err.message : String(err));
+      // APICallError 带上 HTTP 状态码，便于用户与上游错误对照（如过载 529）。
+      const prefix = APICallError.isInstance(err) && typeof err.statusCode === 'number' ? `HTTP ${err.statusCode}：` : '';
+      return blocked('model-error', `${prefix}${err instanceof Error ? err.message : String(err)}`);
     }
 
     steps++;

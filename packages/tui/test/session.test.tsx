@@ -1897,3 +1897,22 @@ it('/profile 执行中同样触发环境询问接管并提交答案', async () =
   expect(frame(ui)).toContain('"baseURL":"http://localhost:5173"');
   expect(frame(ui)).toContain('退出码 0');
 });
+
+it('/init 执行中模型阶段失败可被处置界面接管并按 R 重试', async () => {
+  let handler: ((info: { title: string; reason: string; detail: string; allowSkip: boolean }) => Promise<'retry' | 'skip' | 'abort'>) | undefined;
+  const options: RunSessionOptions = { ...noUsage, tokenize: (text) => [text],
+    registerFailure: (registered) => { handler = registered ?? undefined; },
+    runSlashCommand: async () => {
+      const decision = await handler!({ title: '画像合成（auth.yaml）', reason: 'model-error', detail: 'HTTP 529：上游过载', allowSkip: true });
+      return { kind: 'log', code: 0, lines: [`处置：${decision}`] };
+    },
+    resolveReview: async () => { throw new Error('unused'); }, chatReply: async () => '' };
+  const ui = render(<SessionApp options={options} />);
+  await waitFor(() => Boolean(handler));
+  ui.stdin.write('/init'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('画像合成'));
+  expect(frame(ui)).toContain('model-error');
+  expect(frame(ui)).toContain('HTTP 529：上游过载');
+  ui.stdin.write('r'); await tick();
+  await waitFor(() => frame(ui).includes('处置：retry'));
+});

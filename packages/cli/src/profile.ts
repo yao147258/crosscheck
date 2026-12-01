@@ -119,6 +119,10 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
       },
       signal: sig,
       resilience: deps.resilience,
+      // 失败详情可能回显上游错误正文，交给宿主前先按已知密钥脱敏。
+      onStepFailed: deps.failurePrompt ? (info) => deps.failurePrompt!({
+        title: `画像合成（${info.files.join('、')}）`, reason: info.reason, detail: redactor.text(info.detail),
+      }) : undefined,
       ...usage,
     }).catch((error: unknown) => { throw new Error(redactor.text(error instanceof Error ? error.message : '模型调用失败')); });
     sig.throwIfAborted();

@@ -510,3 +510,35 @@ it('需求文档目录宿主读取故障按宿主错误退出三，不调用模�
   expect(code).toBe(3);
   expect(model.doGenerateCalls).toHaveLength(0);
 });
+
+it.each([
+  ['reqs', '条款提炼（模块 M）', [finish([c1, c2])]],
+  ['plan', '用例规划（模块 M）', [finish([case1])]],
+] as const)('%s 模型失败后经宿主询问重试成功', async (command, title, okSteps) => {
+  const { root } = command === 'reqs' ? await project() : await plannableProject();
+  const model = scriptedModel([{ error: new Error('上游过载') }, ...okSteps]);
+  const asks: Array<{ title: string; reason: string; detail: string }> = [];
+  const code = await cliMain([command, '--module', 'M', '--project', root], { log: () => {}, dependencies: { ...deps(model), failurePrompt: async (info) => { asks.push(info); return 'retry'; } } });
+  expect(code).toBe(0);
+  expect(asks).toEqual([{ title, reason: 'model-error', detail: '上游过载' }]);
+  expect(model.doGenerateCalls).toHaveLength(2);
+});
+
+it('reqs 宿主回答跳过时不重试并按失败退出', async () => {
+  const { root } = await project();
+  const model = scriptedModel([{ error: new Error('上游过载') }]);
+  const logs: string[] = [];
+  const code = await cliMain(['reqs', '--module', 'M', '--project', root], { log: (s) => logs.push(s), dependencies: { ...deps(model), failurePrompt: async () => 'skip' } });
+  expect(code).toBe(2);
+  expect(model.doGenerateCalls).toHaveLength(1);
+  expect(logs.join('\n')).toContain('提炼未完成');
+});
+
+it('失败询问收到的详情已按已知密钥脱敏', async () => {
+  const { root } = await project();
+  const model = scriptedModel([{ error: new Error('鉴权失败：fixture-key') }]);
+  const details: string[] = [];
+  const code = await cliMain(['reqs', '--module', 'M', '--project', root], { log: () => {}, dependencies: { ...deps(model), failurePrompt: async (info) => { details.push(info.detail); return 'abort'; } } });
+  expect(code).toBe(2);
+  expect(details).toEqual(['鉴权失败：[REDACTED]']);
+});
