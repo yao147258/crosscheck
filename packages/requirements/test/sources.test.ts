@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { clausesForDocuments, prepareDocuments } from '../src/sources';
+import { clausesForDocuments, modulesForDocuments, prepareDocuments } from '../src/sources';
 
 const document = { file: 'docs/需求.md', text: '# 需求\n必须登录\n然后验证' };
 const clause = (line: number, excerpt: string, file = document.file, id = 'M01-AC-001') => ({
@@ -121,5 +121,49 @@ describe('clausesForDocuments', () => {
   it('构造 schema 时同样验证输入', () => {
     expect(() => clausesForDocuments('非法 模块', [document])).toThrow();
     expect(() => clausesForDocuments('M01', [])).toThrow();
+  });
+});
+
+describe('modulesForDocuments', () => {
+  const docs = [{ file: 'docs/需求.md', text: '# 需求\n支持登录\n支持下单' }];
+  const login = { id: '登录-AC-1', text: '支持登录', source: { file: 'docs/需求.md', line: 2, excerpt: '支持登录' } };
+  const order = { id: '订单-AC-1', text: '支持下单', source: { file: 'docs/需求.md', line: 3, excerpt: '支持下单' } };
+
+  it('接受多个模块并补全默认值', () => {
+    const parsed = modulesForDocuments(docs).parse({
+      modules: [{ module: '登录', clauses: [login] }, { module: '订单', clauses: [order] }],
+      suggestedRetire: ['旧模块'],
+    });
+    expect(parsed.modules.map((m) => m.module)).toEqual(['登录', '订单']);
+    expect(parsed.modules[0]!.clauses[0]).toMatchObject({ status: 'active', notes: '' });
+    expect(parsed.suggestedRetire).toEqual(['旧模块']);
+  });
+
+  it('允许空模块列表', () => {
+    expect(modulesForDocuments(docs).safeParse({ modules: [] }).success).toBe(true);
+  });
+
+  it('按文件名规则接受建议退役的历史模块名并规范化', () => {
+    const parsed = modulesForDocuments(docs).parse({ modules: [], suggestedRetire: ['旧-模块'] });
+    expect(parsed.suggestedRetire).toEqual(['旧-模块']);
+    expect(modulesForDocuments(docs).safeParse({ modules: [], suggestedRetire: ['-旧模块'] }).success).toBe(false);
+    expect(modulesForDocuments(docs).safeParse({ modules: [], suggestedRetire: ['全部'] }).success).toBe(false);
+    expect(modulesForDocuments(docs).safeParse({ modules: [], suggestedRetire: ['旧-模块', '旧-模块'] }).success).toBe(false);
+  });
+
+  it.each([
+    [{ modules: [{ module: '登录', clauses: [] }] }],
+    [{ modules: [{ module: '全部', clauses: [login] }] }],
+    [{ modules: [{ module: '登录/注册', clauses: [login] }] }],
+    [{ modules: [{ module: '登录', clauses: [login] }, { module: '登录', clauses: [order] }] }],
+    [{ modules: [{ module: '登录', clauses: [{ ...login, id: '订单-AC-1' }] }] }],
+    [{ modules: [{ module: '登录', clauses: [{ ...login, source: { ...login.source, excerpt: '虚构' } }] }] }],
+  ])('拒绝非法模块输出 %#', (input) => {
+    expect(modulesForDocuments(docs).safeParse(input).success).toBe(false);
+  });
+
+  it('可转换为 JSON Schema', () => {
+    const json = z.toJSONSchema(modulesForDocuments([{ file: 'a', text: '内容' }]), { io: 'input' });
+    expect(json.type).toBe('object');
   });
 });

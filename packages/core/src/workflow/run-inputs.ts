@@ -25,6 +25,11 @@ export interface VerifiedRunInputs {
   fingerprint: string;
 }
 
+/** 调用方选择不存在的模块/用例时的可展示错误；runner 会原样透出其文案。 */
+export class SelectionError extends ArtifactError {
+  override name = 'SelectionError';
+}
+
 function assertUnique(items: { id: string }[], label: string): void {
   const seen = new Set<string>();
   for (const item of items) {
@@ -33,7 +38,9 @@ function assertUnique(items: { id: string }[], label: string): void {
   }
 }
 function assertKnown(requested: string[] | undefined, available: string[], label: string): void {
-  for (const name of requested ?? []) if (!available.includes(name)) throw new ArtifactError(`未知${label}：${name}`);
+  for (const name of requested ?? []) {
+    if (!available.includes(name)) throw new SelectionError(`未知${label}：${name}；可选${label}：${available.join('、') || '无'}`);
+  }
 }
 
 /** 纯读取和验证入口；只有此函数成功返回后，宿主才能启动进程、网络或真实模型。 */

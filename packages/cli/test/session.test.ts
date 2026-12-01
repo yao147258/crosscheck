@@ -607,6 +607,19 @@ it('审核参数保留项目路径并校验错误参数', async () => {
   expect(await dispatch(['review', '--run', 'bad'], signal)).toMatchObject({ kind: 'log', code: 2 });
 });
 
+it('/review 在会话分发层拒绝不存在的模块并列出可选模块', async () => {
+  const { root, artifacts } = await createProject();
+  await artifacts.saveClauses('登录', []);
+  const dispatch = createSlashDispatcher({});
+  const signal = new AbortController().signal;
+  const rejected = await dispatch(['review', 'clauses', '不存在', '--project', root], signal);
+  expect(rejected).toMatchObject({ kind: 'log', code: 2 });
+  if (rejected.kind !== 'log') throw new Error('不存在的模块应返回日志');
+  expect(rejected.lines.join('\n')).toContain('模块不存在：不存在');
+  expect(rejected.lines.join('\n')).toContain('可选模块：登录');
+  expect(await dispatch(['review', 'clauses', '登录', '--project', root], signal)).toMatchObject({ kind: 'review', args: { project: root, view: 'clauses' } });
+});
+
 it('输入达到候选窗口 80% 时先压缩再发送，压缩调用按 compact 用途记账', async () => {
   const { root } = await createProject();
   const sessionId = randomUUID();

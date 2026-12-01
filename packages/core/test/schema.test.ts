@@ -8,7 +8,10 @@ import {
   ModuleCasesSchema,
   ModuleClausesSchema,
   TestCaseSchema,
+  ALL_MODULES_KEYWORD,
+  isModuleFileName,
   isModuleName,
+  isReservedModuleName,
   moduleOfId,
 } from '../src/index';
 
@@ -90,6 +93,20 @@ describe('isModuleName', () => {
     expect(isModuleName('M'.repeat(201))).toBe(false);
     expect(isModuleName('登'.repeat(66))).toBe(true);
     expect(isModuleName('登'.repeat(67))).toBe(false);
+  });
+});
+
+describe('模块名选择规则', () => {
+  it('文件名模块名允许内部连字符，但禁止以连字符开头', () => {
+    expect(isModuleFileName('M-1')).toBe(true);
+    expect(isModuleFileName('-M')).toBe(false);
+    expect(isModuleFileName('登录')).toBe(true);
+  });
+
+  it('“全部”是保留字', () => {
+    expect(ALL_MODULES_KEYWORD).toBe('全部');
+    expect(isReservedModuleName('全部')).toBe(true);
+    expect(isReservedModuleName('登录')).toBe(false);
   });
 });
 

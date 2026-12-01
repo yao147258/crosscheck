@@ -12,6 +12,7 @@ import { compactContext, needsCompaction } from './chat-compaction';
 import { buildChatMessages, estimateChatInput, FIXED_CHAT_SYSTEM, wrapSnapshot, type ContextTurn } from './chat-context';
 import { createCommandUsageObserver, createSessionTextNormalizer, loadModelContext, resolveModels, withInterrupt, withSessionUsageContext, type CommandDependencies } from './context';
 import { formatUsageReport, formatUsageTotal } from './session-usage';
+import { moduleSelectionError } from './module-selection';
 import { cliMain } from './main';
 import cliPackage from '../package.json';
 import { SessionStore, SessionStoreError, type SessionSnapshot } from './session-store';
@@ -43,10 +44,10 @@ export function tokenizeCommand(text: string): string[] {
 export const sessionSlashCommands = [
   { name: 'init', description: '扫描项目，自动确认笔记并生成画像，仅把需人工确认的画像交给审核' },
   { name: 'profile', description: '单独重新生成画像草稿（需已确认笔记）' },
-  { name: 'reqs', description: '提取需求条款草稿' },
-  { name: 'plan', description: '生成用例草稿' },
+  { name: 'reqs', description: '按主题提取需求条款草稿；不带参数或“全部”自动划分模块' },
+  { name: 'plan', description: '生成用例草稿；不带模块或“全部”处理全部模块' },
   { name: 'review', description: '交互审核笔记、画像、条款、用例与结果' },
-  { name: 'run', description: '执行已确认用例' },
+  { name: 'run', description: '执行已确认用例；可指定一个或多个模块' },
   { name: 'report', description: '离线重建运行报告' },
   { name: 'impact', description: '只读分析当前磁盘相对 Git 基线的影响' },
   { name: 'btw', description: '旁支提问：基于当前对话回答且不进入历史，执行中也可用' },
@@ -277,21 +278,30 @@ export function createDispatcher(deps: CommandDependencies, session?: SessionSta
     }
     const projectIndex = tokens.indexOf('--project');
     if (tokens[0] === 'review') {
+      let args: CliArgs;
       try {
-        const args = parseArgs(tokens);
+        args = parseArgs(tokens);
         if (session && projectIndex < 0) args.project = session.project;
-        return { kind: 'review', args };
       } catch (error) { return { kind: 'log', code: 2, lines: [error instanceof Error ? error.message : String(error)] }; }
+      // clauses/cases 视图在打开界面前按模块位置参数精确校验；宿主读取异常照常向上传播，不当作参数错误。
+      if (args.view === 'clauses' || args.view === 'cases') {
+        const kind = args.view === 'clauses' ? 'requirements' : 'cases';
+        const message = await moduleSelectionError(new ArtifactStore(args.project), kind, args.modules?.[0]);
+        if (message !== undefined) return { kind: 'log', code: 2, lines: [message] };
+      }
+      return { kind: 'review', args };
     }
     let pending: ProfileFile[] | undefined;
     // init 与 profile 都经 profileCommand 合成 environments，都要把询问接到会话槽位；
     // deferReview 仅 initCommand 消费，profile 分支带上是冗余而非错误。
     // 模型阶段失败询问接到 failure 槽位；仅 init/profile/reqs/plan 接入，run 保持无人值守不询问。
-    // profile 是多步骤合成可跳过失败步骤，其余单任务无跳过语义。槽位未登记（无宿主组件）时不注入，命令按既往行为失败退出。
+    // profile 是多步骤合成可跳过失败步骤，其余单任务默认无跳过语义；命令可显式传 allowSkip 覆盖该默认。
+    // 槽位未登记（无宿主组件）时不注入，命令按既往行为失败退出。
     const asksFailure = tokens[0] === 'init' || tokens[0] === 'profile' || tokens[0] === 'reqs' || tokens[0] === 'plan';
     const failureHandler = asksFailure && failure ? failure.current : undefined;
     const withFailure = failureHandler
-      ? { ...deps, failurePrompt: (info: { title: string; reason: string; detail: string }) => failureHandler({ ...info, allowSkip: tokens[0] === 'profile' }) }
+      ? { ...deps, failurePrompt: (info: { title: string; reason: string; detail: string; allowSkip?: boolean }) =>
+          failureHandler({ ...info, allowSkip: info.allowSkip ?? tokens[0] === 'profile' }) }
       : deps;
     const commandDeps = tokens[0] === 'init' || tokens[0] === 'profile'
       ? { ...withFailure, init: { ...deps.init, deferReview: (only: ProfileFile[]) => { pending = only; },

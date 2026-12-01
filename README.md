@@ -20,13 +20,15 @@ pnpm --filter crosscheck exec crosscheck --help
 
 发布到 npm 后也可全局安装为系统命令：`npm i -g crosscheck`，之后在任意目录直接运行 `crosscheck --help`。
 
-推荐流程（在交互会话中执行）：`/init → /reqs → /review clauses → /plan → /review cases → /run`。`/init` 一次完成笔记与画像的生成、自动确认和待确认画像的人工审核交接。也可按 [完整手工接入指南](docs/manual-integration.md) 手工准备七画像、条款与用例；指南中的独立 approveCase 脚本仍可用。尚无 npm 发布或 npx 可用承诺。
+推荐流程（在交互会话中执行）：`/init → /reqs [主题|全部] → /review clauses [模块|全部] → /plan [模块|全部] → /review cases [模块|全部] → /run [模块...]`。`/reqs` 不带主题或写 `全部` 时读取全部需求文档，由模型自动划分模块；写主题时只提取与该主题直接相关的内容，模块划分仍由模型决定。`/plan`、`/review`、`/run` 的模块参数是实际模块名，必须精确存在；`/plan`、`/run` 不带模块或写 `全部` 表示全部模块，`/review clauses`、`/review cases` 不带模块或写 `全部` 时进入模块列表。`--module` 已移除。`/init` 一次完成笔记与画像的生成、自动确认和待确认画像的人工审核交接。也可按 [完整手工接入指南](docs/manual-integration.md) 手工准备七画像、条款与用例；指南中的独立 approveCase 脚本仍可用。尚无 npm 发布或 npx 可用承诺。
 
-**模块名：** `/reqs`、`/plan`、`/review`、`/run` 的 `--module` 接受汉字、英文字母、数字和下划线，UTF-8 编码后最长 200 字节；输入统一按 NFC 规范化后作为 `.crosscheck/requirements/`、`.crosscheck/cases/` 的文件名和条款/用例 ID 前缀。`/reqs`、`/plan` 的模块名不能含连字符（`-`，它是 ID 分隔符）；`/review`、`/run` 沿用可含连字符的历史选择语义。同一模块名应贯穿整条流程。Unicode 规范化仅覆盖本机输入与本程序写入的文件名，不保证与外部工具或跨平台文件系统产生的文件名等价。
+**模块名与摘要：** 模型生成的模块名允许汉字、英文字母、数字和下划线，不能是 `全部`，UTF-8 编码后最长 200 字节；输入统一按 NFC 规范化后作为 `.crosscheck/requirements/`、`.crosscheck/cases/` 的文件名和条款/用例 ID 前缀。`/plan` 的模块名不能含连字符（`-`，它是 ID 分隔符）；`/review`、`/run` 选择历史模块时允许名称内部含连字符，但不能以 `-` 开头。同一模块名应贯穿整条流程。已有模块摘要以单条正文 200 字符、单模块 32 KiB、全部模块合计 128 KiB 为上限；超出部分不发送给模型但保留在磁盘，结果会提示省略数量。模型只能建议停用模块，工具不自动删除。Unicode 规范化仅覆盖本机输入与本程序写入的文件名，不保证与外部工具或跨平台文件系统产生的文件名等价。
+
+**兼容性：** 历史数据中名为 `全部` 的模块无法通过位置参数直接选中，需要人工改名；历史模块文件或目录名以 `-` 开头的，程序已无法读取，也需要人工改名。
 
 | 命令 | 用途 |
 |---|---|
-| `run` | 执行已确认用例 |
+| `run [模块...]` | 执行已确认用例 |
 | `report <runId>` | 从历史快照离线重建报告 |
 | `impact [--since <commit>] [--json]` | 只读比较 Git 基线与当前磁盘，列出变更及画像、用例的级联影响 |
 
@@ -36,7 +38,7 @@ pnpm --filter crosscheck exec crosscheck --help
 
 **环境信息补全：** `/init` 或 `/profile` 合成 environments 时若无可用环境（探索未发现可推导 baseURL 的事实），且当前为交互会话，生成会暂停并打开环境信息表单：从笔记与事实提取的候选 URL 可直接选用，也可手动输入环境名称与 baseURL（健康检查默认取 baseURL，可改）。提交后生成按答案继续；Esc 跳过询问则按无环境草稿继续，guardrails 因无 allowedHosts 来源而生成失败；Ctrl+C 中断整个命令。用户提供的答案直接进入画像草稿，仍需人工在审核中确认；无宿主询问能力时不询问，行为与既往一致。答案会随模型上下文脱敏，但由用户自行输入的值不保证被识别为秘密。
 
-**失败处置：** `/init`、`/profile`、`/reqs`、`/plan` 的模型阶段失败（重试与备用模型耗尽后）且当前为交互会话时，命令暂停并以红色显示失败阶段、原因与上游错误详情（含 HTTP 状态码，如过载 529），等待处置：`R` 重试该阶段（同一进程内经检查点从失败轮次恢复，已消耗的预算按快照接续）、`S` 跳过继续（仅 `/profile` 的多步骤合成提供，单任务笔记/条款/用例生成没有该选项）、`Esc` 或 `Ctrl+C` 中断命令（已完成写入保留，退出码 2）。每个失败阶段可重复处置，不设次数上限；重试仍失败会再次询问。中断导致的失败不询问，直接按中断收尾。`/run` 保持无人值守语义不询问：模型失败记入用例报告，靠 `run --resume` 与 retest 兜底。无宿主询问能力（无头执行）时不询问，按既往行为失败退出。
+**失败处置：** `/init`、`/profile`、`/reqs`、`/plan` 的模型阶段失败（重试与备用模型耗尽后）且当前为交互会话时，命令暂停并以红色显示失败阶段、原因与上游错误详情（含 HTTP 状态码，如过载 529），等待处置：`R` 重试该阶段（同一进程内经检查点从失败轮次恢复，已消耗的预算按快照接续）。`S` 跳过继续：`/profile` 的多步骤合成可跳过失败步骤；`/plan` 处理全部模块时可跳过当前模块继续下一个。单任务笔记/条款生成和单模块规划没有跳过选项。`Esc` 或 `Ctrl+C` 中断命令（已完成写入保留，退出码 2）。`/plan` 处理全部模块时，发生跳过或中断，或没有任何可规划模块，退出 2；宿主故障退出 3。每个失败阶段可重复处置，不设次数上限；重试仍失败会再次询问。中断导致的失败不询问，直接按中断收尾。`/run` 保持无人值守语义不询问：模型失败记入用例报告，靠 `run --resume` 与 retest 兜底。无宿主询问能力（无头执行）时不询问，按既往行为失败退出。
 
 `/init [--refresh] [--diagnostic] [--openapi <文件>]...`：缺少配置时先写入默认 `.crosscheck/config.yaml`；扫描并生成笔记，以 `auto` 自动确认；生成缺少有效确认的画像，按来源核验结果自动确认 `api-catalog`、`pages`；如有待确认画像，直接在会话内打开审核界面。
 
@@ -70,7 +72,7 @@ pnpm --filter crosscheck exec crosscheck --help
 
 ```powershell
 # 仅在用户已配置、确认、提供凭证并授权真实模型运行后执行
-pnpm crosscheck run --project E:/my-test-project --environment local --module M --case M-TC-1
+pnpm crosscheck run --project E:/my-test-project --environment local M --case M-TC-1
 pnpm crosscheck run --project E:/my-test-project --resume
 pnpm crosscheck run --project E:/my-test-project --resume <runId>
 # 离线，不需要模型 key、当前画像或目标服务
