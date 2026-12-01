@@ -10,12 +10,20 @@ export const MODULE_NAME_MAX_BYTES = 200;
 const MODULE_CHARS = '\\p{Script=Han}A-Za-z0-9_';
 // 条款/用例 ID 以模块名为前缀，连字符是 ID 分隔符，因此模块标识本身不允许连字符。
 const MODULE_NAME_PATTERN = new RegExp(`^[${MODULE_CHARS}]+$`, 'u');
-// 工件文件名只承担路径命名，保留历史行为，额外允许连字符。
-const MODULE_FILE_NAME_PATTERN = new RegExp(`^[${MODULE_CHARS}-]+$`, 'u');
+// 工件文件名只承担路径命名，保留历史行为，额外允许内部连字符；首字符不能是连字符，避免被当作命令行选项。
+const MODULE_FILE_NAME_PATTERN = new RegExp(`^[${MODULE_CHARS}][${MODULE_CHARS}-]*$`, 'u');
 const MODULE_OF_ID_PATTERN = new RegExp(`^([${MODULE_CHARS}]+)-(?:AC|TC)-\\d+$`, 'u');
+
+/** 子命令中表示“全部模块”的保留关键字，不可用作模块名。 */
+export const ALL_MODULES_KEYWORD = '全部';
 
 /** 统一输入与从文件名/ID 解析出的模块名为 NFC，避免同一中文名被视为两个模块。 */
 export function normalizeModuleName(name: string): string { return name.normalize('NFC'); }
+
+/** 判定模块名是否为保留字（按 NFC 规范化后比较）。 */
+export function isReservedModuleName(name: string): boolean {
+  return normalizeModuleName(name) === ALL_MODULES_KEYWORD;
+}
 
 function bounded(name: string): boolean {
   return name.length > 0 && Buffer.byteLength(name, 'utf8') <= MODULE_NAME_MAX_BYTES;
