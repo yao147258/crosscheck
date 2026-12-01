@@ -209,23 +209,46 @@ async function completedRun(context: ChatToolContext, runId: string): Promise<{ 
   return { run, result };
 }
 
-export async function loadRunsComparison(context: ChatToolContext, baseRunId?: string, currentRunId?: string): Promise<RunComparisonResult> {
+/** 新→旧列出最近 50 次已完成运行；损坏运行跳过。 */
+async function completedRunIds(context: ChatToolContext): Promise<string[]> {
+  const completed: string[] = [];
   const ids = await listRuns(context);
-  let baseId = baseRunId;
-  let currentId = currentRunId;
-  if (baseId === undefined || currentId === undefined) {
-    const completed: string[] = [];
-    for (const runId of ids.slice(0, CHAT_TOOL_LIMITS.runHistoryScan)) {
-      try { if ((await RunStore.load(context.artifacts, runId)).manifest.status === 'completed') completed.push(runId); } catch { /* 跳过损坏运行 */ }
-      if (completed.length === 2) break;
-    }
-    baseId ??= completed[1];
-    currentId ??= completed[0];
+  for (const runId of ids.slice(0, CHAT_TOOL_LIMITS.runHistoryScan)) {
+    try { if ((await RunStore.load(context.artifacts, runId)).manifest.status === 'completed') completed.push(runId); } catch { /* 跳过损坏运行 */ }
   }
-  if (baseId === undefined || currentId === undefined) return { available: false, reason: '至少需要两次已完成运行才能对比' };
-  if (baseId === currentId) return { available: false, reason: '两次运行不能相同' };
-  const baseKey = baseId;
-  const currentKey = currentId;
+  return completed;
+}
+
+export async function loadRunsComparison(context: ChatToolContext, baseRunId?: string, currentRunId?: string): Promise<RunComparisonResult> {
+  const completed = await completedRunIds(context);
+  // base 必须早于 current；单侧指定时按时间方向补齐，避免 regressed/fixed 语义反转。
+  const missing = (runId: string): RunComparisonResult => ({ available: false, reason: `运行 ${runId} 不存在、尚未完成或超出最近 ${CHAT_TOOL_LIMITS.runHistoryScan} 次扫描范围` });
+  let baseKey: string;
+  let currentKey: string;
+  if (baseRunId === undefined && currentRunId === undefined) {
+    if (completed.length < 2) return { available: false, reason: '至少需要两次已完成运行才能对比' };
+    currentKey = completed[0]!;
+    baseKey = completed[1]!;
+  } else if (currentRunId === undefined) {
+    const index = completed.indexOf(baseRunId!);
+    if (index < 0) return missing(baseRunId!);
+    if (index === 0) return { available: false, reason: `运行 ${baseRunId!} 之后没有更新的已完成运行可对比` };
+    baseKey = baseRunId!;
+    currentKey = completed[index - 1]!;
+  } else if (baseRunId === undefined) {
+    const index = completed.indexOf(currentRunId);
+    if (index < 0) return missing(currentRunId);
+    if (index === completed.length - 1) return { available: false, reason: `运行 ${currentRunId} 之前没有更早的已完成运行可对比` };
+    baseKey = completed[index + 1]!;
+    currentKey = currentRunId;
+  } else {
+    if (baseRunId === currentRunId) return { available: false, reason: '两次运行不能相同' };
+    const baseIndex = completed.indexOf(baseRunId);
+    const currentIndex = completed.indexOf(currentRunId);
+    if (baseIndex >= 0 && currentIndex >= 0 && baseIndex < currentIndex) return { available: false, reason: 'base 运行必须早于 current 运行' };
+    baseKey = baseRunId;
+    currentKey = currentRunId;
+  }
   let baseRun: { run: RunStore; result: RunResult };
   let currentRun: { run: RunStore; result: RunResult };
   try { baseRun = await completedRun(context, baseKey); currentRun = await completedRun(context, currentKey); }
