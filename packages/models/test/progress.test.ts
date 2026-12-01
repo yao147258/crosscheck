@@ -29,13 +29,13 @@ it('工具调用事件送达当前监听器的 toolCall 方法，缺失、异常
   const rich = ((line: string) => plain.push(line)) as ProgressListener;
   rich.toolCall = (e) => events.push(e);
   await Promise.all([
-    withProgress(rich, async () => { await Promise.resolve(); reportToolCall({ phase: 'start', name: 'http_request', summary: 'method=GET', ok: false }); }),
-    withProgress((line) => plain.push(line), () => { reportToolCall({ phase: 'start', name: 'other', summary: '', ok: false }); }),
+    withProgress(rich, async () => { await Promise.resolve(); reportToolCall({ phase: 'start', name: 'http_request', category: 'http', summary: 'method=GET', ok: false }); }),
+    withProgress((line) => plain.push(line), () => { reportToolCall({ phase: 'start', name: 'other', category: 'profile', summary: '', ok: false }); }),
   ]);
-  reportToolCall({ phase: 'end', name: 'other', summary: '', ok: true });
-  expect(events).toEqual([{ phase: 'start', name: 'http_request', summary: 'method=GET', ok: false }]);
+  reportToolCall({ phase: 'end', name: 'other', category: 'profile', summary: '', ok: true });
+  expect(events).toEqual([{ phase: 'start', name: 'http_request', category: 'http', summary: 'method=GET', ok: false }]);
   const bad = (() => {}) as ProgressListener;
   bad.toolCall = () => { throw new Error('坏监听器'); };
-  expect(() => withProgress(bad, () => reportToolCall({ phase: 'start', name: 'x', summary: '', ok: false }))).not.toThrow();
+  expect(() => withProgress(bad, () => reportToolCall({ phase: 'start', name: 'x', category: 'project', summary: '', ok: false }))).not.toThrow();
 });
 

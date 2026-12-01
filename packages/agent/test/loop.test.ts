@@ -757,8 +757,8 @@ describe('runAgent', () => {
     ]);
     await withProgress(listener, () => runAgent(options));
     expect(events).toEqual([
-      { phase: 'start', name: 'echo', summary: 'x=7', ok: false },
-      { phase: 'end', name: 'echo', summary: 'x=7', ok: true },
+      { phase: 'start', name: 'echo', category: 'profile', summary: 'x=7', ok: false },
+      { phase: 'end', name: 'echo', category: 'profile', summary: 'x=7', ok: true },
     ]);
   });
 
@@ -779,8 +779,8 @@ describe('runAgent', () => {
     );
     await withProgress(listener, () => runAgent(options));
     expect(events).toEqual([
-      { phase: 'start', name: 'boom', summary: '', ok: false },
-      { phase: 'end', name: 'boom', summary: '', ok: false },
+      { phase: 'start', name: 'boom', category: 'browser', summary: '', ok: false },
+      { phase: 'end', name: 'boom', category: 'browser', summary: '', ok: false },
     ]);
   });
 
@@ -803,10 +803,10 @@ describe('runAgent', () => {
     ], { tools: [look], delegates: [{ name: 'explore', description: '委派探索', tools: ['look'] }] });
     await withProgress(listener, () => runAgent(options));
     expect(events).toEqual([
-      { phase: 'start', name: 'explore', summary: 'task=打开设置页', ok: false },
-      { phase: 'start', name: 'look', summary: '', ok: false },
-      { phase: 'end', name: 'look', summary: '', ok: true },
-      { phase: 'end', name: 'explore', summary: 'task=打开设置页', ok: true },
+      { phase: 'start', name: 'explore', category: 'delegate', summary: 'task=打开设置页', ok: false },
+      { phase: 'start', name: 'look', category: 'browser', summary: '', ok: false },
+      { phase: 'end', name: 'look', category: 'browser', summary: '', ok: true },
+      { phase: 'end', name: 'explore', category: 'delegate', summary: 'task=打开设置页', ok: true },
     ]);
   });
 });

@@ -1,9 +1,15 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+/** 工具类别：与 @crosscheck/agent 的工具定义共用同一份字面量，避免两处漂移。 */
+export type ToolCategory = 'browser' | 'http' | 'db' | 'fixture' | 'profile' | 'requirements' | 'project';
+/** 显示事件的类别：普通工具取 ToolCategory；子代理委派不属于授权类别，单独标记。 */
+export type ToolCallCategory = ToolCategory | 'delegate';
+
 /** 工具调用显示事件：start 表示开始执行，end 携带最终状态；summary 已脱敏截断。 */
 export interface ToolCallDisplay {
   phase: 'start' | 'end';
   name: string;
+  category: ToolCallCategory;
   summary: string;
   ok: boolean;
 }

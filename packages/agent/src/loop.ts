@@ -398,12 +398,12 @@ async function runAgentLoop<O>(opts: RunAgentOptions<O>, scope: UsageObservation
           terminal ??= stop();
           if (terminal) { await fail(`未执行：${terminal.detail}`); continue; }
           const delegateSummary = summarizeInput(parsed.data);
-          reportToolCall({ phase: 'start', name: delegate.name, summary: delegateSummary, ok: false });
+          reportToolCall({ phase: 'start', name: delegate.name, category: 'delegate', summary: delegateSummary, ok: false });
           // 宿主异常不转为工具错误，原样上抛；finally 会为本轮剩余调用补齐结果。
           const sub = await spawnSubAgent({ ...parent, signal: boundedSignal() }, { name: delegate.name, task: parsed.data.task, context: parsed.data.context, tools: delegate.tools, cap: delegate.cap });
           terminal ??= stop();
-          if (sub.status === 'blocked') { reportToolCall({ phase: 'end', name: delegate.name, summary: delegateSummary, ok: false }); await fail(`子代理 ${delegate.name} 未完成（${sub.reason}）：${sub.detail}`); continue; }
-          reportToolCall({ phase: 'end', name: delegate.name, summary: delegateSummary, ok: true });
+          if (sub.status === 'blocked') { reportToolCall({ phase: 'end', name: delegate.name, category: 'delegate', summary: delegateSummary, ok: false }); await fail(`子代理 ${delegate.name} 未完成（${sub.reason}）：${sub.detail}`); continue; }
+          reportToolCall({ phase: 'end', name: delegate.name, category: 'delegate', summary: delegateSummary, ok: true });
           // notice 放在输出展开之后，子代理输出中的同名键不能覆盖"非实测证据"标记。
           const out = {
             ...(toJsonValue(sub.output) as object), notice: SUBAGENT_NOTICE, evidenceIds: sub.evidenceIds,
@@ -422,13 +422,13 @@ async function runAgentLoop<O>(opts: RunAgentOptions<O>, scope: UsageObservation
         const execSignal = boundedSignal();
         const summary = summarizeInput(parsed.data);
         progress(`调用工具 ${t.name}${summary ? `（${summary}）` : ''}：${t.description.split(/[。\n]/)[0]!.slice(0, 40)}`);
-        reportToolCall({ phase: 'start', name: t.name, summary, ok: false });
+        reportToolCall({ phase: 'start', name: t.name, category: t.category, summary, ok: false });
         let raw: unknown;
         try {
           raw = await t.execute(parsed.data, { signal: execSignal });
         } catch (err) {
           terminal ??= stop(execSignal);
-          reportToolCall({ phase: 'end', name: t.name, summary, ok: false });
+          reportToolCall({ phase: 'end', name: t.name, category: t.category, summary, ok: false });
           await fail(`工具 ${t.name} 执行失败：${err instanceof Error ? err.message : String(err)}`);
           continue;
         }
@@ -439,12 +439,12 @@ async function runAgentLoop<O>(opts: RunAgentOptions<O>, scope: UsageObservation
         catch (err) {
           const error = `工具 ${t.name} 已执行，但结果无法序列化：${err instanceof Error ? err.message : String(err)}`;
           reply({ type: 'error-text', value: error });
-          reportToolCall({ phase: 'end', name: t.name, summary, ok: false });
+          reportToolCall({ phase: 'end', name: t.name, category: t.category, summary, ok: false });
           await onToolCall?.({ name: t.name, input: parsed.data, ok: true, error });
           continue;
         }
         reply({ type: 'json', value: out });
-        reportToolCall({ phase: 'end', name: t.name, summary, ok: true });
+        reportToolCall({ phase: 'end', name: t.name, category: t.category, summary, ok: true });
         // 回调不放进序列化或 execute 的 catch，宿主异常不可伪装成普通工具错误后继续 PASS。
         await onToolCall?.({ name: t.name, input: parsed.data, ok: true, output: out });
       }

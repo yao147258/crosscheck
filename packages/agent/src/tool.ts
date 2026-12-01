@@ -1,6 +1,8 @@
+import type { ToolCategory } from '@crosscheck/models';
 import type { z } from 'zod';
 
-export type ToolCategory = 'browser' | 'http' | 'db' | 'fixture' | 'profile' | 'requirements' | 'project';
+/** 类别定义在 @crosscheck/models 的显示事件里，这里重新导出以保持既有使用方不变。 */
+export type { ToolCategory };
 
 export interface ToolContext {
   signal: AbortSignal;

@@ -1,5 +1,5 @@
 import type { ProfileFile, UserEnvironmentInput } from '@crosscheck/core';
-import type { ToolCallDisplay } from '@crosscheck/models';
+import type { ToolCallCategory, ToolCallDisplay } from '@crosscheck/models';
 import { Box, Text, render, useApp, useBoxMetrics, useCursor, useInput, useWindowSize, type DOMElement } from 'ink';
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App } from './app';
@@ -11,7 +11,7 @@ import { initialRoute, type ReviewView } from './routes';
 
 export interface ChatMessage { role: 'user' | 'assistant'; content: string }
 /** 对话流中的工具调用条目：执行中实时出现，结束后原位更新状态；不进会话存档与模型上下文。 */
-export interface ToolEntry { role: 'tool'; name: string; summary: string; status: 'running' | 'ok' | 'failed' }
+export interface ToolEntry { role: 'tool'; name: string; category: ToolCallCategory; summary: string; status: 'running' | 'ok' | 'failed' }
 
 /** 信号中止可以阻止重试，但独立失败不能仅因时间重叠而归类为取消。 */
 export function isSessionCancellation(signal: AbortSignal, error: unknown): boolean {
@@ -71,6 +71,11 @@ export interface RunSessionOptions {
 }
 
 const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+// 分类图标取 BMP 几何符号，避免终端 emoji 字体缺失或宽度不一致。
+const TOOL_ICONS: Record<ToolCallCategory, string> = {
+  browser: '▣', http: '⇄', db: '▤', fixture: '⚙', profile: '◈', requirements: '☰', project: '▦', delegate: '↳',
+};
+const TOOL_SUMMARY = (count: number) => `…（已折叠 ${count} 次工具调用，Ctrl+O 展开）`;
 // 执行提示只显示最近若干行，避免刷屏。
 const ACTIVITY_LINES = 6;
 // 会话选择候选的可见窗口行数；超出时以高亮项为中心滚动。
@@ -115,6 +120,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     return (options.slashCommands ?? []).filter((command) => command.name.startsWith(prefix));
   };
   const [busy, setBusy] = useState(false);
+  // 工具调用条目默认折叠：只显示执行中的条目，Ctrl+O 展开全部历史条目。
+  const [toolExpanded, setToolExpanded] = useState(false);
   const [sessionUsage, setSessionUsage] = useState<string>();
   const operation = useRef<AbortController | undefined>(undefined);
   const usageRevision = useRef(0);
@@ -224,7 +231,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     progress.toolCall = (event) => {
       if (operation.current !== activeController) return;
       setMessages((items) => {
-        if (event.phase === 'start') return [...items, { role: 'tool', name: event.name, summary: event.summary, status: 'running' }];
+        if (event.phase === 'start') return [...items, { role: 'tool', name: event.name, category: event.category, summary: event.summary, status: 'running' }];
         for (let i = items.length - 1; i >= 0; i--) {
           const item = items[i]!;
           if (item.role === 'tool' && item.status === 'running' && item.name === event.name) {
@@ -432,6 +439,11 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       else append('assistant', '使用 /exit 退出会话');
       return;
     }
+    // Ctrl+O 切换工具调用条目展开/折叠；执行中同样可用，不受输入禁用影响。
+    if (key.ctrl && value === 'o') {
+      setToolExpanded((expanded) => !expanded);
+      return;
+    }
     const idle = !busy && !operation.current;
     // 会话选择候选打开时接管按键：↑/↓ 在可恢复项间移动，Enter 提交所选会话，其余按键关闭候选。
     // 候选读取走 ref：状态重渲染前的连续事件仍需看到已关闭的候选。
@@ -517,6 +529,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     title={failure.info.title} reason={failure.info.reason} detail={failure.info.detail} allowSkip={failure.info.allowSkip}
     onDecision={(decision) => failure.resolve(decision)} />;
   if (review) return <App env={review.env} initial={initialRoute(review.args.view, review.args.modules?.[0], review.args.runId, review.args.only)} onExitToParent={review.close} />;
+  // 折叠时隐藏已结束的工具条目，并在消息末尾提示数量；展开时不显示提示。
+  const hiddenToolCount = toolExpanded ? 0 : messages.filter((m) => m.role === 'tool' && m.status !== 'running').length;
   // 滚动条：按可视比例计算滑块长度，按已翻看位置计算滑块起点。
   const thumb = maxScroll > 0 ? Math.max(1, Math.round(viewport * viewport / height)) : 0;
   const thumbStart = maxScroll > 0 ? Math.round((maxScroll - offset) / maxScroll * (viewport - thumb)) : 0;
@@ -528,10 +542,13 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
           // 用户消息底色与 header 提示文字同色（gray），随终端主题保持一致
           ? <Box key={i} backgroundColor="gray"><Text color="black">{safeText(m.content)}</Text></Box>
           : m.role === 'tool'
-          ? <Text key={i} color="gray" wrap="truncate-end">{`${m.status === 'running' ? '⏺' : m.status === 'ok' ? '✓' : '✗'} ${safeText(m.name)}${m.summary ? ` ${safeText(m.summary)}` : ''}`}</Text>
+          ? (toolExpanded || m.status === 'running'
+            ? <Text key={i} color="gray" wrap="truncate-end">{`${m.status === 'running' ? '⏺' : m.status === 'ok' ? '✓' : '✗'} ${TOOL_ICONS[m.category]} ${safeText(m.name)}${m.summary ? ` ${safeText(m.summary)}` : ''}`}</Text>
+            : null)
           : m.reportLines ? <Box key={i} flexDirection="column">
             {m.reportLines.map(({ text, truncate }, index) => <Text key={index} wrap={truncate ? 'truncate-end' : 'wrap'}>{safeText(text).replace(/\n/g, '\\n')}</Text>)}
           </Box> : <Text key={i}>{safeText(m.content)}</Text>)}
+        {hiddenToolCount > 0 && <Text color="gray" wrap="truncate-end">{TOOL_SUMMARY(hiddenToolCount)}</Text>}
         {busy && activity.map((line, i) => <Text key={`activity-${i}`} color="gray" wrap="truncate-end">  {safeText(line)}</Text>)}
       </Box>
       {thumb > 0 && <Box position="absolute" left={fullWidth - 1} top={thumbStart} flexDirection="column">

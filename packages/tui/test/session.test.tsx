@@ -6,6 +6,7 @@ import { createSlashDispatcher, sessionCommand, sessionSlashCommands, tokenizeCo
 import * as tui from '../src/index';
 import { scriptedModel } from '../../agent/src/testing/scripted-model';
 import { createUsageObserver, projectUsageLocation, readUsage } from '../../models/src/usage-ledger';
+import type { ToolCallCategory } from '../../models/src/progress';
 import { readdir, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { SessionStore } from '../../cli/src/session-store';
@@ -1763,45 +1764,107 @@ it('空输入按 Home 与 End 不改变内容，输入仍正常落在末尾', as
 
 const toolOptions = (run: NonNullable<RunSessionOptions['runSlashCommand']>): RunSessionOptions => ({ ...noUsage, tokenize: text => [text], runSlashCommand: run, resolveReview: async () => { throw new Error('unused'); }, chatReply: async () => '' });
 
-it('工具调用以对话流条目显示：执行中实时出现，结束后原位更新状态并保留', async () => {
+it('工具调用执行中实时显示分类图标，结束后折叠为汇总行', async () => {
   const gate = deferred<void>();
   const ui = render(<SessionApp options={toolOptions(async (_tokens, _signal, onProgress) => {
-    onProgress?.toolCall?.({ phase: 'start', name: 'http_request', summary: 'method=GET, path=/api/items', ok: false });
+    onProgress?.toolCall?.({ phase: 'start', name: 'http_request', category: 'http', summary: 'method=GET, path=/api/items', ok: false });
     await gate.promise;
-    onProgress?.toolCall?.({ phase: 'end', name: 'http_request', summary: 'method=GET, path=/api/items', ok: true });
+    onProgress?.toolCall?.({ phase: 'end', name: 'http_request', category: 'http', summary: 'method=GET, path=/api/items', ok: true });
     return { kind: 'log', code: 0, lines: ['完成'] };
   })} />);
   ui.stdin.write('/status'); ui.stdin.write(KEYS.enter);
-  await waitFor(() => frame(ui).includes('⏺ http_request method=GET, path=/api/items'));
+  await waitFor(() => frame(ui).includes('⏺ ⇄ http_request method=GET, path=/api/items'));
   gate.resolve();
-  await waitFor(() => frame(ui).includes('✓ http_request method=GET, path=/api/items'));
-  // 命令结束后 activity 清空，但工具条目保留在对话流里。
-  expect(frame(ui)).toContain('退出码 0');
-  expect(frame(ui)).toContain('✓ http_request method=GET, path=/api/items');
-  expect(frame(ui)).not.toContain('⏺ http_request');
+  // 结束后条目收起；等执行提示行清空，确认对话区只留汇总行。
+  await waitFor(() => frame(ui).includes('退出码 0') && !frame(ui).includes('http_request'));
+  expect(frame(ui)).toContain('已折叠 1 次工具调用，Ctrl+O 展开');
 });
 
-it('工具执行失败时条目更新为失败标记', async () => {
+it('工具执行失败折叠后计入汇总，Ctrl+O 展开可见失败标记', async () => {
   const ui = render(<SessionApp options={toolOptions(async (_tokens, _signal, onProgress) => {
-    onProgress?.toolCall?.({ phase: 'start', name: 'browser_action', summary: 'action=click, selector=#btn', ok: false });
-    onProgress?.toolCall?.({ phase: 'end', name: 'browser_action', summary: 'action=click, selector=#btn', ok: false });
+    onProgress?.toolCall?.({ phase: 'start', name: 'browser_action', category: 'browser', summary: 'action=click, selector=#btn', ok: false });
+    onProgress?.toolCall?.({ phase: 'end', name: 'browser_action', category: 'browser', summary: 'action=click, selector=#btn', ok: false });
     return { kind: 'log', code: 1, lines: [] };
   })} />);
   ui.stdin.write('/status'); ui.stdin.write(KEYS.enter);
-  await waitFor(() => frame(ui).includes('✗ browser_action action=click, selector=#btn'));
+  await waitFor(() => frame(ui).includes('已折叠 1 次工具调用'));
+  expect(frame(ui)).not.toContain('browser_action');
+  ui.stdin.write('\u000f');
+  await waitFor(() => frame(ui).includes('✗ ▣ browser_action action=click, selector=#btn'));
 });
 
-it('多个工具调用按事件顺序排列，end 只更新对应条目', async () => {
+it('多个工具调用按事件顺序排列，折叠只显示运行中条目', async () => {
   const ui = render(<SessionApp options={toolOptions(async (_tokens, _signal, onProgress) => {
-    onProgress?.toolCall?.({ phase: 'start', name: 'http_request', summary: 'a=1', ok: false });
-    onProgress?.toolCall?.({ phase: 'end', name: 'http_request', summary: 'a=1', ok: true });
-    onProgress?.toolCall?.({ phase: 'start', name: 'db_query', summary: 'query=users', ok: false });
+    onProgress?.toolCall?.({ phase: 'start', name: 'http_request', category: 'http', summary: 'a=1', ok: false });
+    onProgress?.toolCall?.({ phase: 'end', name: 'http_request', category: 'http', summary: 'a=1', ok: true });
+    onProgress?.toolCall?.({ phase: 'start', name: 'db_query', category: 'db', summary: 'query=users', ok: false });
     return { kind: 'log', code: 0, lines: [] };
   })} />);
   ui.stdin.write('/status'); ui.stdin.write(KEYS.enter);
-  await waitFor(() => frame(ui).includes('⏺ db_query query=users'));
+  await waitFor(() => frame(ui).includes('⏺ ▤ db_query query=users'));
+  // 折叠状态下已完成的 http_request 隐藏，只显示运行中的 db_query 与汇总行。
+  expect(frame(ui)).not.toContain('✓ ⇄ http_request');
+  expect(frame(ui)).toContain('已折叠 1 次工具调用');
+  // 展开后按原事件顺序显示。
+  ui.stdin.write('\u000f');
+  await waitFor(() => frame(ui).includes('✓ ⇄ http_request a=1'));
   const lines = frame(ui).split('\n');
-  expect(lines.findIndex(line => line.includes('✓ http_request'))).toBeLessThan(lines.findIndex(line => line.includes('⏺ db_query')));
+  expect(lines.findIndex(line => line.includes('✓ ⇄ http_request'))).toBeLessThan(lines.findIndex(line => line.includes('⏺ ▤ db_query')));
+});
+
+it('Ctrl+O 展开全部工具条目，再次按下收起', async () => {
+  const ui = render(<SessionApp options={toolOptions(async (_tokens, _signal, onProgress) => {
+    onProgress?.toolCall?.({ phase: 'start', name: 'http_request', category: 'http', summary: 'a=1', ok: false });
+    onProgress?.toolCall?.({ phase: 'end', name: 'http_request', category: 'http', summary: 'a=1', ok: true });
+    onProgress?.toolCall?.({ phase: 'start', name: 'db_query', category: 'db', summary: 'query=users', ok: false });
+    onProgress?.toolCall?.({ phase: 'end', name: 'db_query', category: 'db', summary: 'query=users', ok: true });
+    return { kind: 'log', code: 0, lines: [] };
+  })} />);
+  ui.stdin.write('/status'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('已折叠 2 次工具调用'));
+  expect(frame(ui)).not.toContain('✓ ⇄ http_request');
+  ui.stdin.write('\u000f');
+  await waitFor(() => frame(ui).includes('✓ ⇄ http_request') && frame(ui).includes('✓ ▤ db_query'));
+  expect(frame(ui)).not.toContain('已折叠');
+  ui.stdin.write('\u000f');
+  await waitFor(() => frame(ui).includes('已折叠 2 次工具调用'));
+  expect(frame(ui)).not.toContain('✓ ⇄ http_request');
+});
+
+it('展开状态在下一次操作之间保持', async () => {
+  let calls = 0;
+  const ui = render(<SessionApp options={toolOptions(async (_tokens, _signal, onProgress) => {
+    const name = calls++ === 0 ? 'http_request' : 'db_query';
+    const category = name === 'http_request' ? 'http' : 'db';
+    onProgress?.toolCall?.({ phase: 'start', name, category, summary: '', ok: false });
+    onProgress?.toolCall?.({ phase: 'end', name, category, summary: '', ok: true });
+    return { kind: 'log', code: 0, lines: [] };
+  })} />);
+  ui.stdin.write('/status'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('已折叠 1 次工具调用'));
+  ui.stdin.write('\u000f');
+  await waitFor(() => frame(ui).includes('✓ ⇄ http_request'));
+  ui.stdin.write('/status'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('✓ ▤ db_query'));
+  expect(frame(ui)).toContain('✓ ⇄ http_request');
+});
+
+it('不同分类的工具显示对应图标', async () => {
+  const tools: Array<[string, ToolCallCategory, string]> = [
+    ['browser_action', 'browser', '▣'], ['fixture_execute', 'fixture', '⚙'], ['profile_search', 'profile', '◈'],
+    ['requirements_search', 'requirements', '☰'], ['list_dir', 'project', '▦'], ['explore', 'delegate', '↳'],
+  ];
+  const ui = render(<SessionApp options={toolOptions(async (_tokens, _signal, onProgress) => {
+    for (const [name, category] of tools) {
+      onProgress?.toolCall?.({ phase: 'start', name, category, summary: '', ok: false });
+      onProgress?.toolCall?.({ phase: 'end', name, category, summary: '', ok: true });
+    }
+    return { kind: 'log', code: 0, lines: [] };
+  })} />);
+  ui.stdin.write('/status'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes(`已折叠 ${tools.length} 次工具调用`));
+  ui.stdin.write('\u000f');
+  for (const [name, , icon] of tools) await waitFor(() => frame(ui).includes(`✓ ${icon} ${name}`));
 });
 
 it('工具条目不进入恢复的历史：/resume 后不显示', async () => {
