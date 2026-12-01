@@ -234,7 +234,7 @@ it('聊天结果和模型错误均清除全局密钥', async () => {
   await expect(chatReply(root, [], '你好', { resilience: { retries: 0 }, modelOptions: { factories: { openai: () => failed } } }, new AbortController().signal)).rejects.not.toThrow(secret);
 });
 
-it('聊天回退模型时不授予工具且保留历史，系统提示不含项目数据', async () => {
+it('聊天回退模型时保留历史并授予同一组只读工具，系统提示不含项目数据', async () => {
   const { root, artifacts } = await createProject();
   await writeFile(path.join(root, 'user', '.crosscheck', 'config.yaml'), JSON.stringify({ models: { extractor: 'mock:x', planner: 'mock:primary', executor: 'mock:e', reviewer: 'mock:r', fallback: { planner: 'mock:backup' } }, providers: { mock: { type: 'openai', baseURL: 'https://example.invalid/v1', apiKey: 'fixture-key' } } }));
   const primary = scriptedModel([{ error: new Error('模型故障') }]);
@@ -242,11 +242,13 @@ it('聊天回退模型时不授予工具且保留历史，系统提示不含项�
   const reply = await chatReply(root, [{ role: 'user', content: '上个问题' }, { role: 'assistant', content: '上个回答' }], '还有多少', { resilience: { retries: 0 }, modelOptions: { env: {}, factories: { openai: ({ modelId }) => modelId === 'primary' ? primary : backup } } }, new AbortController().signal);
   expect(reply).toBe('只读回答');
   const call = backup.doGenerateCalls[0]!;
-  expect(call.tools ?? []).toHaveLength(0);
+  expect((call.tools ?? []).map((item) => item.name)).toEqual([
+    'project_status', 'list_runs', 'run_report', 'list_requirements', 'list_cases', 'compare_runs', 'case_history',
+  ]);
   // 一次性调用没有会话快照；项目统计不再进入请求。
   expect(JSON.stringify(call.prompt)).not.toContain('profilePending');
   expect(JSON.stringify(call.prompt)).toContain('上个问题');
-  expect(JSON.stringify(call.prompt)).toContain('不可执行写入或确认');
+  expect(JSON.stringify(call.prompt)).toContain('不能写入项目、不能确认审核结果、不能执行斜杠命令');
 });
 
 it('记录主备模型的认证失败且不泄露敏感信息', async () => {

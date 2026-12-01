@@ -1,15 +1,17 @@
-import { Approvals, ArtifactStore, loadUserModelConfig, loadUserModelConfigSnapshot, resolveReviewer, UserModelConfigError, type ProfileFile, type UserEnvironmentInput, type UserModelConfig, type UserModelConfigSnapshot } from '@crosscheck/core';
+import { Approvals, ArtifactStore, BudgetTracker, loadUserModelConfig, loadUserModelConfigSnapshot, resolveReviewer, UserModelConfigError, type ProfileFile, type UserEnvironmentInput, type UserModelConfig, type UserModelConfigSnapshot } from '@crosscheck/core';
 import { atGenerateBoundary, builtinFactories, callWithFallback, createUsageObservationScope, estimateTokens, outputTokenLimitForEstimate, parseModelRef, readUsage, reportProgress, waitForRetry, withProgress, type ModelCandidate, type TokenUsage } from '@crosscheck/models';
 import { randomUUID } from 'node:crypto';
 import { createEditorHost, createOpener, escapeTerminalLine, isSessionCancellation, loadHomeSummary, loadStatus, ReviewSession, runSession, type ChatMessage, type RegisterSessionSettle, type SessionPersistence, type SessionProgress, type SlashCommandResult } from '@crosscheck/tui';
 import { createEvidenceRedactor } from '@crosscheck/tools';
-import { APICallError, generateText } from 'ai';
+import { APICallError, generateText, type ModelMessage } from 'ai';
 import { appendFile, mkdir, realpath } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { parseArgs, type CliArgs } from './args';
 import { compactContext, needsCompaction } from './chat-compaction';
 import { buildChatMessages, estimateChatInput, FIXED_CHAT_SYSTEM, wrapSnapshot, type ContextTurn } from './chat-context';
+import { CHAT_MAX_STEPS, redactStrings, runChatLoop } from './chat-loop';
+import { createChatTools, estimateToolSchemaTokens } from './chat-tools';
 import { createCommandUsageObserver, createSessionTextNormalizer, loadModelContext, resolveModels, withInterrupt, withSessionUsageContext, type CommandDependencies } from './context';
 import { formatUsageReport, formatUsageTotal } from './session-usage';
 import { cliMain } from './main';
@@ -402,6 +404,8 @@ async function generateChatReply(
   const modelContext = await loadModelContext(artifacts, deps, configSnapshot);
   const { config, redactor } = modelContext;
   signal.throwIfAborted();
+  const tools = createChatTools({ artifacts, approvals: await Approvals.load(artifacts) });
+  const toolSchemaTokens = estimateToolSchemaTokens(tools);
   // 旁支提问与一次性调用没有宿主规范化边界，问题按发送口径脱敏后再回报。
   onNormalizeInput?.(normalizeInHost ? text : redactor.displayText(text));
   // 不再在系统提示注入项目摘要；四项统计已随 begin 快照持久化并附着在用户消息上。
@@ -448,7 +452,7 @@ async function generateChatReply(
   try {
     // 输入估算达到候选窗口 80% 时先压缩再发送；持久化提交延迟到宿主 finish 时序，压缩结果仅在本次请求内先生效。
     let working = context;
-    if (needsCompaction(estimateChatInput(FIXED_CHAT_SYSTEM, messages), parseModelRef(models[0]!.ref).contextWindow)) {
+    if (needsCompaction(estimateChatInput(FIXED_CHAT_SYSTEM, messages) + toolSchemaTokens, parseModelRef(models[0]!.ref).contextWindow)) {
       try {
         // 一次性路径没有宿主规范化边界：进入压缩提示词的摘要与对话先按聊天消息同口径脱敏。
         const compactSource = normalizeInHost ? context : {
@@ -478,15 +482,29 @@ async function generateChatReply(
       }
       messages = toRequestMessages(working);
     }
-    const result = await callWithFallback(models, async (model, ref) => {
-      let started = false;
-      let receipt: TokenUsage | null = null;
-      let response: Awaited<ReturnType<typeof generateText>>;
-      try {
+    const result = await runChatLoop({
+      models,
+      system: FIXED_CHAT_SYSTEM,
+      messages: messages as ModelMessage[],
+      tools,
+      budget: new BudgetTracker({ steps: CHAT_MAX_STEPS, tokens: null, minutes: null }),
+      signal,
+      resilience: { ...deps.resilience, signal, ...(normalizeInHost && {
+        // 只在等待重试时传播取消原因；已失败的请求和共享重试逻辑的其他调用方保持原语义。
+        sleep: async (ms, retrySignal) => {
+          await (deps.resilience?.sleep ?? waitForRetry)(ms, retrySignal);
+          retrySignal?.throwIfAborted();
+        },
+      }) },
+      observer,
+      scope,
+      // 工具循环不自行上报模型请求进度，这里在计算输出上限时补一条与既有聊天界面一致的提示。
+      maxOutputTokens: (ref, estimated) => {
         reportProgress(`请求模型 ${ref} 生成回复`);
-        response = await generateText({ model: atGenerateBoundary(model, () => { started = true; }, usage => { receipt = usage; }), maxRetries: 0, system: FIXED_CHAT_SYSTEM, messages, abortSignal: signal, allowSystemInMessages: true, maxOutputTokens: outputTokenLimitForEstimate(parseModelRef(ref).contextWindow, estimateChatInput(FIXED_CHAT_SYSTEM, messages)) });
-      } catch (error) {
-        if (started) scope.enqueue(observer, { ref, purpose: 'request', status: isSessionCancellation(signal, error) ? 'cancelled' : 'error', usage: receipt });
+        return outputTokenLimitForEstimate(parseModelRef(ref).contextWindow, estimated);
+      },
+      redactToolOutput: (value) => redactStrings(value, (text) => redactor.displayText(text)),
+      onRequestError: async (ref, error) => {
         try {
           const provider = config.providers[ref.split(':')[0]!];
           const endpoint = provider ? new URL(provider.baseURL).origin : undefined;
@@ -497,18 +515,9 @@ async function generateChatReply(
           await mkdir(directory, { recursive: true });
           await appendFile(path.join(directory, 'chat-errors.jsonl'), `${JSON.stringify(record)}\n`, { mode: 0o600 });
         } catch { /* 日志故障不能遮盖模型调用错误。 */ }
-        throw error;
-      }
-      if (started) scope.enqueue(observer, { ref, purpose: 'request', status: 'success', usage: receipt });
-      return response.text;
-    }, { ...deps.resilience, signal, ...(normalizeInHost && {
-      // 只在等待重试时传播取消原因；已失败的请求和共享重试逻辑的其他调用方保持原语义。
-      sleep: async (ms, retrySignal) => {
-        await (deps.resilience?.sleep ?? waitForRetry)(ms, retrySignal);
-        retrySignal?.throwIfAborted();
       },
-    }) });
-    return normalizeInHost ? result.value : redactor.displayText(result.value);
+    });
+    return normalizeInHost ? result : redactor.displayText(result);
   } catch (error) {
     // 取消必须保留原始身份：调用方（旁支提问）据此区分“已取消”与真实失败。
     if (normalizeInHost || isSessionCancellation(signal, error)) throw error;

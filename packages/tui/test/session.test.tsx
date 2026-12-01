@@ -15,7 +15,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { ReviewSession } from '../src/io/session';
 import { SessionApp, type ChatMessage, type RunSessionOptions } from '../src/session';
-import { cleanupProjects, createProject, PROFILE_FILES_CONTENT } from './fixture';
+import { cleanupProjects, clause, createProject, PROFILE_FILES_CONTENT } from './fixture';
 import { deferred, KEYS, renderInteractive, terminalSnapshot, waitFor } from './helpers';
 
 vi.mock('node:fs/promises', { spy: true });
@@ -736,6 +736,23 @@ async function persistedSession(root: string, model: ReturnType<typeof scriptedM
   } finally { run.mockRestore(); }
 }
 
+it('聊天工具调用只用于本轮回答，不写入会话存档', async () => {
+  const { root, artifacts } = await createProject();
+  await artifacts.saveClauses('M', [clause(1)]);
+  const model = scriptedModel([
+    { toolCalls: [{ name: 'project_status', input: {} }] },
+    { text: '当前处于画像阶段' },
+    { text: '会话标题' },
+  ]);
+  const { id, store, send, done } = await persistedSession(root, model);
+  send('当前测试进度？');
+  await done('当前处于画像阶段');
+  const archived = JSON.stringify((await store.load(id()!))?.entries ?? []);
+  expect(archived).not.toContain('project_status');
+  expect(archived).not.toContain('approvedProfiles');
+  expect(archived).toContain('当前处于画像阶段');
+});
+
 it.each([false, true])('/init 自动确认笔记、先结算用量，再交接审核或响应外部退出（退出：%s）', async abortDuringSettle => {
   const { root, artifacts } = await createProject();
   const approvals = Approvals.empty();
@@ -933,8 +950,8 @@ it('恢复替换 ID、界面、有效上下文和用量，不重放失败聊天�
 it('交互会话触发压缩：finish 时序提交 compact 记录，恢复后沿用压缩后上下文', async () => {
   const { root } = await createProject();
   // 16k 窗口按十进制解析为 16000：第 1 轮承担历史体量，第 2–5 轮保持短内容，
-  // 第 6 轮长输入使请求估算越过 80% 触发线（12800）；压缩后请求与衔接、恢复轮
-  // 的估算都低于触发线且容纳在窗口内（预留输出与安全余量），全程不触发窗口硬性报错。
+  // 第 6 轮长输入使请求估算越过 80% 触发线（12800）；固定系统指令与工具 Schema 也计入估算，
+  // 压缩后请求与衔接、恢复轮的估算都低于触发线且容纳在窗口内（预留输出与安全余量），全程不触发窗口硬性报错。
   await writeFile(path.join(root, 'user', '.crosscheck', 'config.yaml'), JSON.stringify({
     models: { extractor: 'mock:x', planner: 'mock:m[16k]', executor: 'mock:e', reviewer: 'mock:r' },
     providers: { mock: { type: 'openai', baseURL: 'https://example.invalid/v1', apiKey: 'fixture-key' } },
@@ -954,7 +971,7 @@ it('交互会话触发压缩：finish 时序提交 compact 记录，恢复后沿
   send('第五轮问题'); await done('回答5');
   // 本轮尚未触发压缩：估算未达 16k 窗口的 80%。
   expect(model.doGenerateCalls).toHaveLength(6);
-  send(`第六轮 ${'长'.repeat(11700)}`);
+  send(`第六轮 ${'长'.repeat(11200)}`);
   await done('压缩后回答');
   // compact 记录在 finish 时序内持久化：先落 end 再落 compact，压缩边界覆盖第一轮。
   const archived = await store.load(sessionId);
