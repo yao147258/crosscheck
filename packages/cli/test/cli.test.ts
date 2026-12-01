@@ -52,7 +52,8 @@ it('解析新命令的参数', () => {
   expect(parseArgs(['review'])).toMatchObject({ command: 'review' });
   expect(parseArgs(['review', 'results', '--run', '20261113T123456789Z-00000000000000000000000000000000'])).toMatchObject({ view: 'results', runId: '20261113T123456789Z-00000000000000000000000000000000' });
   // 主题与模块名统一按 NFC 解析和匹配：U+F900 → U+8C48
-  expect(parseArgs(['reqs', '豈']).topic).toBe('豈');
+  expect(parseArgs(['reqs', '\uF900']).topic).toBe('\u8C48');
+  expect(parseArgs(['plan', '\uF900']).modules).toEqual(['\u8C48']);
 });
 it('解析位置参数与全部关键字', () => {
   expect(parseArgs(['reqs'])).toMatchObject({ command: 'reqs', project: process.cwd() });
