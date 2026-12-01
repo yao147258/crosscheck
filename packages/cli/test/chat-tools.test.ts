@@ -6,6 +6,7 @@ import {
 } from '../src/chat-tools';
 import { writeRunFixture } from './chat-fixture';
 import { loadRunReport, loadRunsOverview } from '../src/chat-tools';
+import { loadCaseHistory, loadRunsComparison } from '../src/chat-tools';
 
 afterEach(async () => { await cleanupProjects(); });
 
@@ -109,10 +110,59 @@ it('指定不存在的运行 ID 返回不可用原因', async () => {
   expect(report.reason).toContain('运行不可用');
 });
 
-it('创建五个只读工具，全部属于 project 类别', async () => {
+it('compare_runs 默认最近两次已完成运行，识别新增失败与修复', async () => {
+  const { artifacts, session } = await createProject({ profile: false });
+  await writeRunFixture(artifacts, { runId: RUN_A, start: '2026-12-01T01:00:00.000Z', cases: [
+    { caseId: 'M-TC-1', expectations: [{ expectationId: 'E1', status: 'PASS' }] },
+    { caseId: 'M-TC-2', expectations: [{ expectationId: 'E1', status: 'FAIL' }] },
+  ] });
+  await writeRunFixture(artifacts, { runId: RUN_B, start: '2026-12-01T02:00:00.000Z', cases: [
+    { caseId: 'M-TC-1', expectations: [{ expectationId: 'E1', status: 'FAIL' }] },
+    { caseId: 'M-TC-2', expectations: [{ expectationId: 'E1', status: 'PASS' }] },
+  ] });
+  const result = await loadRunsComparison({ artifacts, approvals: session.approvals });
+  expect(result.available).toBe(true);
+  if (!result.available) throw new Error('不应不可用');
+  expect(result.base.runId).toBe(RUN_A);
+  expect(result.current.runId).toBe(RUN_B);
+  expect(result.expectations).toEqual(expect.arrayContaining([
+    { caseId: 'M-TC-1', expectationId: 'E1', change: 'regressed', from: 'PASS', to: 'FAIL' },
+    { caseId: 'M-TC-2', expectationId: 'E1', change: 'fixed', from: 'FAIL', to: 'PASS' },
+  ]));
+});
+
+it('compare_runs 在不足两次已完成运行时返回不可用', async () => {
+  const { artifacts, session } = await createProject({ profile: false });
+  await writeRunFixture(artifacts, { runId: RUN_A, start: '2026-12-01T01:00:00.000Z', cases: [{ caseId: 'M-TC-1', expectations: [{ expectationId: 'E1', status: 'PASS' }] }] });
+  const result = await loadRunsComparison({ artifacts, approvals: session.approvals });
+  expect(result).toEqual({ available: false, reason: expect.stringContaining('至少需要两次已完成运行') });
+});
+
+it('case_history 从新到旧返回该用例的尝试与预期状态', async () => {
+  const { artifacts, session } = await createProject({ profile: false });
+  await writeRunFixture(artifacts, { runId: RUN_A, start: '2026-12-01T01:00:00.000Z', cases: [{ caseId: 'M-TC-1', expectations: [{ expectationId: 'E1', status: 'FAIL' }] }] });
+  await writeRunFixture(artifacts, { runId: RUN_B, start: '2026-12-01T02:00:00.000Z', cases: [
+    { caseId: 'M-TC-1', attempt: 1, expectations: [{ expectationId: 'E1', status: 'FAIL' }] },
+    { caseId: 'M-TC-1', attempt: 2, expectations: [{ expectationId: 'E1', status: 'PASS' }] },
+    { caseId: 'M-TC-2', expectations: [{ expectationId: 'E1', status: 'PASS' }] },
+  ] });
+  const history = await loadCaseHistory({ artifacts, approvals: session.approvals }, 'M-TC-1');
+  expect(history.available).toBe(true);
+  if (!history.available) throw new Error('不应不可用');
+  expect(history.runs.map((item) => item.runId)).toEqual([RUN_B, RUN_A]);
+  expect(history.runs[0]!.attempts.map((item) => [item.attempt, item.status])).toEqual([[1, 'FAIL'], [2, 'PASS']]);
+});
+
+it('case_history 对非法用例 ID 返回不可用原因', async () => {
+  const { artifacts, session } = await createProject({ profile: false });
+  const history = await loadCaseHistory({ artifacts, approvals: session.approvals }, '../secret');
+  expect(history).toEqual({ available: false, reason: expect.stringContaining('用例 ID 不合法') });
+});
+
+it('创建七个只读工具，全部属于 project 类别', async () => {
   const { artifacts, session } = await createProject({ profile: false });
   const tools = createChatTools({ artifacts, approvals: session.approvals });
-  expect(tools.map((tool) => tool.name)).toEqual(['project_status', 'list_runs', 'run_report', 'list_requirements', 'list_cases']);
+  expect(tools.map((tool) => tool.name)).toEqual(['project_status', 'list_runs', 'run_report', 'list_requirements', 'list_cases', 'compare_runs', 'case_history']);
   expect(tools.every((tool) => tool.category === 'project')).toBe(true);
   expect(CHAT_TOOL_LIMITS.listRows).toBe(300);
   expect(truncateText('abcdef', 3)).toBe('abc…（已截断）');

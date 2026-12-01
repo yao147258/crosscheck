@@ -38,12 +38,15 @@ export async function writeRunFixture(artifacts: ArtifactStore, run: FixtureRun)
       suggestions: item.suggestions ?? [], drift: item.drift ?? [],
     });
   });
-  const result = RunResultSchema.parse({
-    version: 1, manifest, cases,
+  const raw = {
+    version: 1 as const, manifest, cases,
     status: worstOf(cases.map((item) => item.status)),
     usage: { inputTokens: 0, outputTokens: 0, pricingKnown: false, cost: null },
     budget: { steps: 0, tokens: 0, elapsedMs: 0 },
-  });
+  };
+  // 真实 results.json 每个用例只保留最新一次尝试；趋势测试需要同一运行的多次尝试，
+  // 此时跳过运行级唯一性约束（每条尝试仍经 CaseResultSchema 校验）。
+  const result = new Set(cases.map((item) => item.caseId)).size === cases.length ? RunResultSchema.parse(raw) : raw;
   const displayCases = run.cases.filter((item, index, all) => all.findIndex((candidate) => candidate.caseId === item.caseId) === index);
   const display = {
     clauses: [{ id: 'M-AC-1', text: '条款原文', source: { file: '需求.md', line: 1, excerpt: '原文' }, status: 'active', notes: '' }],

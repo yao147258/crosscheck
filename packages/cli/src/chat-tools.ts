@@ -1,5 +1,5 @@
 import { defineTool, type AgentTool } from '@crosscheck/agent';
-import { DispositionsFileSchema, RunResultSchema, type DispositionsFile, type ExpectationStatus, type RunResult } from '@crosscheck/core';
+import { CaseIdSchema, CaseResultSchema, DispositionsFileSchema, RunResultSchema, type CaseResult, type DispositionsFile, type ExpectationStatus, type RunResult } from '@crosscheck/core';
 import { estimateTokens } from '@crosscheck/models';
 import { loadRunDisplay } from '@crosscheck/report';
 import { RunStore } from '@crosscheck/runner';
@@ -185,6 +185,124 @@ export async function loadRunReport(context: ChatToolContext, runId?: string): P
   };
 }
 
+export interface RunComparisonSide { runId: string; start: string; resultStatus: ExpectationStatus; counts: Record<ExpectationStatus, number> }
+export interface CaseChange { caseId: string; change: 'added' | 'removed' | 'changed'; from?: ExpectationStatus; to?: ExpectationStatus }
+export interface ExpectationChange { caseId: string; expectationId: string; change: 'regressed' | 'fixed' | 'changed' | 'added' | 'removed'; from?: ExpectationStatus; to?: ExpectationStatus }
+export interface RunComparison { available: true; base: RunComparisonSide; current: RunComparisonSide; cases: CaseChange[]; expectations: ExpectationChange[]; truncated: boolean }
+export type RunComparisonResult = RunComparison | { available: false; reason: string };
+
+/** 同一用例的多次尝试取 attempt 最大者。 */
+function latestAttempts(result: RunResult): Map<string, CaseResult> {
+  const map = new Map<string, CaseResult>();
+  for (const item of result.cases) {
+    const previous = map.get(item.caseId);
+    if (!previous || item.attempt > previous.attempt) map.set(item.caseId, item);
+  }
+  return map;
+}
+
+async function completedRun(context: ChatToolContext, runId: string): Promise<{ run: RunStore; result: RunResult }> {
+  const run = await RunStore.load(context.artifacts, runId);
+  if (run.manifest.status !== 'completed') throw new Error(`运行 ${runId} 尚未完成`);
+  const result = await context.artifacts.readJson(`runs/${runId}/results.json`, RunResultSchema);
+  if (!result) throw new Error(`运行 ${runId} 的汇总缺失`);
+  return { run, result };
+}
+
+export async function loadRunsComparison(context: ChatToolContext, baseRunId?: string, currentRunId?: string): Promise<RunComparisonResult> {
+  const ids = await listRuns(context);
+  let baseId = baseRunId;
+  let currentId = currentRunId;
+  if (baseId === undefined || currentId === undefined) {
+    const completed: string[] = [];
+    for (const runId of ids.slice(0, CHAT_TOOL_LIMITS.runHistoryScan)) {
+      try { if ((await RunStore.load(context.artifacts, runId)).manifest.status === 'completed') completed.push(runId); } catch { /* 跳过损坏运行 */ }
+      if (completed.length === 2) break;
+    }
+    baseId ??= completed[1];
+    currentId ??= completed[0];
+  }
+  if (baseId === undefined || currentId === undefined) return { available: false, reason: '至少需要两次已完成运行才能对比' };
+  if (baseId === currentId) return { available: false, reason: '两次运行不能相同' };
+  const baseKey = baseId;
+  const currentKey = currentId;
+  let baseRun: { run: RunStore; result: RunResult };
+  let currentRun: { run: RunStore; result: RunResult };
+  try { baseRun = await completedRun(context, baseKey); currentRun = await completedRun(context, currentKey); }
+  catch (error) { return { available: false, reason: message(error) }; }
+  const baseCases = latestAttempts(baseRun.result);
+  const currentCases = latestAttempts(currentRun.result);
+  const cases: CaseChange[] = [];
+  for (const caseId of new Set([...baseCases.keys(), ...currentCases.keys()])) {
+    const before = baseCases.get(caseId);
+    const after = currentCases.get(caseId);
+    if (!before) cases.push({ caseId, change: 'added', to: after!.status });
+    else if (!after) cases.push({ caseId, change: 'removed', from: before.status });
+    else if (before.status !== after.status) cases.push({ caseId, change: 'changed', from: before.status, to: after.status });
+  }
+  const failed = (status: ExpectationStatus): boolean => status === 'FAIL' || status === 'DISPUTED';
+  const expectations: ExpectationChange[] = [];
+  for (const [caseId, before] of baseCases) {
+    const after = currentCases.get(caseId);
+    if (!after) continue;
+    const beforeMap = new Map(before.expectations.map((item) => [item.expectationId, item.status]));
+    const afterMap = new Map(after.expectations.map((item) => [item.expectationId, item.status]));
+    for (const expectationId of new Set([...beforeMap.keys(), ...afterMap.keys()])) {
+      const from = beforeMap.get(expectationId);
+      const to = afterMap.get(expectationId);
+      if (from === undefined) expectations.push({ caseId, expectationId, change: 'added', to: to! });
+      else if (to === undefined) expectations.push({ caseId, expectationId, change: 'removed', from });
+      else if (from !== to) {
+        const change = !failed(from) && failed(to) ? 'regressed' : failed(from) && !failed(to) ? 'fixed' : 'changed';
+        expectations.push({ caseId, expectationId, change, from, to });
+      }
+    }
+  }
+  const side = (runId: string): RunComparisonSide => {
+    const item = runId === baseKey ? baseRun : currentRun;
+    return { runId, start: item.run.manifest.start, resultStatus: item.result.status, counts: countStatuses(item.result) };
+  };
+  const truncate = <T>(items: T[]): { items: T[]; truncated: boolean } => ({ items: items.slice(0, 100), truncated: items.length > 100 });
+  const caseResult = truncate(cases);
+  const expectationResult = truncate(expectations);
+  return {
+    available: true, base: side(baseKey), current: side(currentKey),
+    cases: caseResult.items, expectations: expectationResult.items, truncated: caseResult.truncated || expectationResult.truncated,
+  };
+}
+
+/** 历史汇总可能包含同一用例的多次尝试；只校验单条尝试，不套用运行级唯一性约束。 */
+const CaseHistoryResultSchema = z.object({ cases: z.array(CaseResultSchema) });
+
+export interface CaseHistoryAttempt { attempt: number; status: ExpectationStatus; expectations: Array<{ expectationId: string; status: ExpectationStatus }>; reliabilityErrors: number; suggestions: number }
+export interface CaseHistoryRun { runId: string; start: string; attempts: CaseHistoryAttempt[] }
+export interface CaseHistory { available: true; caseId: string; runs: CaseHistoryRun[]; truncated: boolean }
+export type CaseHistoryResult = CaseHistory | { available: false; reason: string };
+
+export async function loadCaseHistory(context: ChatToolContext, caseId: string, limit = 10): Promise<CaseHistoryResult> {
+  if (!CaseIdSchema.safeParse(caseId).success) return { available: false, reason: `用例 ID 不合法：${caseId}` };
+  const capped = Math.min(Math.max(limit, 1), 30);
+  const ids = await listRuns(context);
+  const runs: CaseHistoryRun[] = [];
+  for (const runId of ids.slice(0, CHAT_TOOL_LIMITS.runHistoryScan)) {
+    if (runs.length >= capped) break;
+    try {
+      const run = await RunStore.load(context.artifacts, runId);
+      if (run.manifest.status !== 'completed') continue;
+      const result = await context.artifacts.readJson(`runs/${runId}/results.json`, CaseHistoryResultSchema);
+      if (!result) continue;
+      const attempts = result.cases.filter((item) => item.caseId === caseId);
+      if (!attempts.length) continue;
+      runs.push({ runId, start: run.manifest.start, attempts: [...attempts].sort((a, b) => a.attempt - b.attempt).map((item) => ({
+        attempt: item.attempt, status: item.status,
+        expectations: item.expectations.map((expectation) => ({ expectationId: expectation.expectationId, status: expectation.status })),
+        reliabilityErrors: item.reliability.errors.length, suggestions: item.suggestions.length,
+      })) });
+    } catch { /* 单条损坏运行不阻断趋势查询 */ }
+  }
+  return { available: true, caseId, runs, truncated: runs.length >= capped };
+}
+
 /** 工具 JSON Schema 也占用窗口；压缩检查与输出上限估算共用该值。 */
 export function estimateToolSchemaTokens(tools: readonly AgentTool[]): number {
   return estimateTokens([tools.map((item) => z.toJSONSchema(item.input, { io: 'input' }))]);
@@ -197,5 +315,7 @@ export function createChatTools(context: ChatToolContext): AgentTool[] {
     defineTool({ name: 'run_report', category: 'project', description: '查询一次运行的结果汇总与问题预期；默认最新运行。', input: z.object({ runId: z.string().optional() }), execute: async (input) => loadRunReport(context, input.runId) }),
     defineTool({ name: 'list_requirements', category: 'project', description: '列出需求条款及其确认状态；可按模块过滤。', input: z.object({ module: z.string().optional() }), execute: async (input) => loadRequirementsOverview(context, input.module) }),
     defineTool({ name: 'list_cases', category: 'project', description: '列出测试用例及其确认状态与覆盖条款；可按模块过滤。', input: z.object({ module: z.string().optional() }), execute: async (input) => loadCasesOverview(context, input.module) }),
+    defineTool({ name: 'compare_runs', category: 'project', description: '对比两次已完成运行的状态变化，默认最近两次。', input: z.object({ baseRunId: z.string().optional(), currentRunId: z.string().optional() }), execute: async (input) => loadRunsComparison(context, input.baseRunId, input.currentRunId) }),
+    defineTool({ name: 'case_history', category: 'project', description: '查询某用例最近若干次运行的状态趋势。', input: z.object({ caseId: z.string(), limit: z.number().int().min(1).max(30).optional() }), execute: async (input) => loadCaseHistory(context, input.caseId, input.limit) }),
   ];
 }
