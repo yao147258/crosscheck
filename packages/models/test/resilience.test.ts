@@ -111,6 +111,91 @@ describe('callWithFallback', () => {
     expect(fn).toHaveBeenCalledTimes(1);
   });
 
+  it('过载类错误（529）用加长退避 5s→10s→20s，而非默认 500ms 起步', async () => {
+    const sleep = vi.fn(async () => {});
+    const overloaded = new APICallError({
+      message: 'Our servers are currently overloaded. Please try again later.',
+      url: 'https://example.com',
+      requestBodyValues: {},
+      statusCode: 529,
+      isRetryable: true,
+    });
+    let n = 0;
+    const r = await callWithFallback(
+      chain,
+      async () => {
+        if (++n < 4) throw overloaded;
+        return 'ok';
+      },
+      { retries: 3, baseDelayMs: 500, sleep },
+    );
+    expect(r).toEqual({ value: 'ok', ref: 'a:primary', attempts: 4 });
+    expect(sleep.mock.calls).toEqual([[5000, undefined], [10000, undefined], [20000, undefined]]);
+  });
+
+  it('消息含 overloaded 的 APICallError（网关改写状态码为 500）也用加长退避', async () => {
+    const sleep = vi.fn(async () => {});
+    const overloadedViaGateway = new APICallError({
+      message: 'Our servers are currently overloaded. Please try again later.',
+      url: 'https://example.com',
+      requestBodyValues: {},
+      statusCode: 500,
+      isRetryable: true,
+    });
+    let n = 0;
+    await callWithFallback(
+      chain,
+      async () => {
+        if (++n < 3) throw overloadedViaGateway;
+        return 'ok';
+      },
+      { retries: 3, baseDelayMs: 500, sleep },
+    );
+    expect(sleep.mock.calls).toEqual([[5000, undefined], [10000, undefined]]);
+  });
+
+  it('503 Service Unavailable 视为过载类错误，用加长退避', async () => {
+    const sleep = vi.fn(async () => {});
+    const unavailable = new APICallError({
+      message: 'Service Unavailable',
+      url: 'https://example.com',
+      requestBodyValues: {},
+      statusCode: 503,
+      isRetryable: true,
+    });
+    let n = 0;
+    await callWithFallback(
+      chain,
+      async () => {
+        if (++n < 2) throw unavailable;
+        return 'ok';
+      },
+      { retries: 3, baseDelayMs: 500, sleep },
+    );
+    expect(sleep.mock.calls).toEqual([[5000, undefined]]);
+  });
+
+  it('普通 500 错误不视为过载，维持默认退避 500ms→1s', async () => {
+    const sleep = vi.fn(async () => {});
+    const internal = new APICallError({
+      message: 'Internal Server Error',
+      url: 'https://example.com',
+      requestBodyValues: {},
+      statusCode: 500,
+      isRetryable: true,
+    });
+    let n = 0;
+    await callWithFallback(
+      chain,
+      async () => {
+        if (++n < 3) throw internal;
+        return 'ok';
+      },
+      { retries: 3, baseDelayMs: 500, sleep },
+    );
+    expect(sleep.mock.calls).toEqual([[500, undefined], [1000, undefined]]);
+  });
+
   it('非 Error 抛出值按可重试处理', async () => {
     const sleep = vi.fn(async () => {});
     let n = 0;

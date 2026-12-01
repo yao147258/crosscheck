@@ -46,6 +46,15 @@ function classify(err: unknown, signal?: AbortSignal): ErrorClass {
   return 'retryable';
 }
 
+/** 过载类错误的退避基数：过载窗口通常以十秒计，默认基数（500ms）的总等待扛不过去。 */
+const OVERLOADED_BASE_DELAY_MS = 5_000;
+
+/** 识别过载类错误：服务端明确过载（如 Anthropic 529、HTTP 503），或网关改写状态码后消息仍含 overloaded。 */
+function isOverloadedError(err: unknown): boolean {
+  if (!APICallError.isInstance(err)) return false;
+  return err.statusCode === 529 || err.statusCode === 503 || /overloaded/i.test(err.message);
+}
+
 /** 依次尝试候选模型：每个模型指数退避重试，用尽后切换下一个 */
 export async function callWithFallback<T>(
   chain: ModelCandidate[],
@@ -72,7 +81,9 @@ export async function callWithFallback<T>(
         if (cls === 'non-retryable') break; // 跳过本模型剩余重试，直接切下一个候选
         if (i < retries) {
           reportProgress(`模型 ${ref} 请求失败，第 ${i + 1} 次重试`);
-          await sleep(baseDelayMs * 2 ** i, signal);
+          // 过载类错误用加长退避基数；显式配置更大的 baseDelayMs 时尊重配置。
+          const base = isOverloadedError(err) ? Math.max(baseDelayMs, OVERLOADED_BASE_DELAY_MS) : baseDelayMs;
+          await sleep(base * 2 ** i, signal);
           if (signal?.aborted) throw lastErr; // 退避期间中止：提前结束，不再重试
         }
       }
