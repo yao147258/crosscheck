@@ -1,5 +1,5 @@
 import { runAgent, type AgentResult, type RunAgentOptions } from '@crosscheck/agent';
-import type { Clause } from '@crosscheck/core';
+import { normalizeModuleName, type Clause } from '@crosscheck/core';
 import { clausesForDocuments, prepareDocuments, type RequirementDocument } from './sources';
 
 export type KnownClause = Pick<Clause, 'id' | 'text' | 'source'>;
@@ -25,7 +25,8 @@ export async function extractRequirements(options: ExtractRequirementsOptions): 
   if (options.signal?.aborted) {
     return { status: 'blocked', reason: 'interrupted', detail: '执行被中断', steps: 0, attempts: 0, modelAttempts: [], retried: false, messages: [] };
   }
-  const { module, models, budget, signal, resilience } = options;
+  const { models, budget, signal, resilience } = options;
+  const module = normalizeModuleName(options.module);
   const documents = prepareDocuments(module, options.documents);
   if (!Array.isArray(models) || models.length === 0) throw new Error('模型列表不能为空');
   const known = (options.known ?? []).map(({ id, text, source }) => ({ id, text, source }));

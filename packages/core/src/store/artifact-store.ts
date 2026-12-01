@@ -3,16 +3,18 @@ import { link, lstat, mkdir, readdir, readFile, realpath, rename, unlink, writeF
 import path from 'node:path';
 import YAML from 'yaml';
 import type { z } from 'zod';
-import { ModuleCasesSchema, ModuleClausesSchema, type Clause, type TestCase } from '../schema/artifacts';
+import { isModuleFileName, ModuleCasesSchema, ModuleClausesSchema, normalizeModuleName, type Clause, type TestCase } from '../schema/artifacts';
 import { ProjectConfigSchema, type ProjectConfig } from '../schema/config';
 
 export class ArtifactError extends Error {
   override name = 'ArtifactError';
 }
 
-const MODULE_NAME = /^[A-Za-z0-9_-]+$/;
-function assertModule(module: string): void {
-  if (!MODULE_NAME.test(module)) throw new ArtifactError(`非法的模块名：${module}`);
+/** 校验模块名并返回 NFC 规范化后的值，读写路径统一使用返回值。 */
+function assertModule(module: string): string {
+  const normalized = normalizeModuleName(module);
+  if (!isModuleFileName(normalized)) throw new ArtifactError(`非法的模块名：${module}`);
+  return normalized;
 }
 
 /** 读写被测项目中的 .crosscheck 目录 */
@@ -166,10 +168,10 @@ export class ArtifactStore {
     try { await this.writeBytes(rel, Buffer.from(`${JSON.stringify(data, null, 2)}\n`), options); }
     catch (err) { throw this.error('写入', err); }
   }
-  async loadClauses(module: string): Promise<Clause[]> { assertModule(module); return (await this.readYaml(`requirements/${module}.yaml`, ModuleClausesSchema)) ?? []; }
-  async saveClauses(module: string, clauses: Clause[]): Promise<void> { assertModule(module); await this.writeYaml(`requirements/${module}.yaml`, this.parse(clauses, ModuleClausesSchema)); }
-  async loadCases(module: string): Promise<TestCase[]> { assertModule(module); return (await this.readYaml(`cases/${module}.yaml`, ModuleCasesSchema)) ?? []; }
-  async saveCases(module: string, cases: TestCase[]): Promise<void> { assertModule(module); await this.writeYaml(`cases/${module}.yaml`, this.parse(cases, ModuleCasesSchema)); }
+  async loadClauses(module: string): Promise<Clause[]> { const name = assertModule(module); return (await this.readYaml(`requirements/${name}.yaml`, ModuleClausesSchema)) ?? []; }
+  async saveClauses(module: string, clauses: Clause[]): Promise<void> { const name = assertModule(module); await this.writeYaml(`requirements/${name}.yaml`, this.parse(clauses, ModuleClausesSchema)); }
+  async loadCases(module: string): Promise<TestCase[]> { const name = assertModule(module); return (await this.readYaml(`cases/${name}.yaml`, ModuleCasesSchema)) ?? []; }
+  async saveCases(module: string, cases: TestCase[]): Promise<void> { const name = assertModule(module); await this.writeYaml(`cases/${name}.yaml`, this.parse(cases, ModuleCasesSchema)); }
   async listModules(kind: 'requirements' | 'cases'): Promise<string[]> {
     return (await this.list(kind)).filter((n) => n.endsWith('.yaml')).map((n) => n.slice(0, -'.yaml'.length)).sort();
   }

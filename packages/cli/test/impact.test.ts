@@ -57,6 +57,16 @@ async function bytes(root: string, prefix = ''): Promise<Record<string, string>>
   return result;
 }
 
+it('中文模块名的条款与用例文件按合法输入分析', async () => {
+  const { root, git } = await project();
+  await put(root, '.crosscheck/requirements/登录.yaml', JSON.stringify([clause('登录-AC-1')]));
+  await put(root, '.crosscheck/cases/登录.yaml', JSON.stringify([testCase('登录-TC-1', ['登录-AC-1'])]));
+  git('add', '.'); git('commit', '-m', '中文模块');
+  const { code, report } = await run(root);
+  expect(report.diagnostics.some((d) => d.code === 'invalid-file')).toBe(false);
+  expect(report.complete).toBe(true);
+  expect(code).toBe(0);
+});
 it('CLI 投影裁剪后按公开完整性退出二，不保留分析阶段退出零', async () => {
   const { root } = await project();
   // 仅替换纯分析结果以隔离投影边界；真实临时仓库、命令、投影和退出码全部执行。

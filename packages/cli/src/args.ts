@@ -1,4 +1,4 @@
-import { CaseIdSchema, ProfileNameSchema, type ProfileFile } from '@crosscheck/core';
+import { CaseIdSchema, isModuleFileName, isModuleName, normalizeModuleName, ProfileNameSchema, type ProfileFile } from '@crosscheck/core';
 
 export type Command = 'init' | 'profile' | 'reqs' | 'plan' | 'review' | 'run' | 'report' | 'impact';
 export type ReviewView = 'notes' | 'profile' | 'clauses' | 'cases' | 'results';
@@ -88,9 +88,11 @@ export function parseArgs(args: string[]): CliArgs {
     if (!value || value.startsWith('--')) throw new Error(`参数缺少非空值：${flag}`);
     switch (flag) {
       case '--module': {
-        const pattern = command === 'reqs' || command === 'plan' ? /^[A-Za-z0-9_]+$/ : /^[A-Za-z0-9_-]+$/;
-        if (!pattern.test(value)) throw new Error(`模块名不合法：${value}`);
-        (result.modules ??= []).push(value);
+        const name = normalizeModuleName(value);
+        // reqs/plan 的模块名会作为条款/用例 ID 前缀，不允许连字符；run/review 沿用可含连字符的历史选择语义。
+        const valid = command === 'reqs' || command === 'plan' ? isModuleName(name) : isModuleFileName(name);
+        if (!valid) throw new Error(`模块名不合法：${value}`);
+        (result.modules ??= []).push(name);
         break;
       }
       case '--case':

@@ -16,16 +16,16 @@ const profile = ProfileSchema.parse({
 const good = { id: 'M-TC-1', covers: ['M-AC-1'], fixtures: ['reset'], actor: 'guest', steps: ['下单'], expectations: [{ id: 'E1', text: '返回订单号', evidence: ['network'] }] };
 const finish = (input: unknown): ScriptStep => ({ toolCalls: [{ name: 'finish', input }] });
 
-function setup(steps: ScriptStep[], knownCases: TestCase[] = []) {
+function setup(steps: ScriptStep[], knownCases: TestCase[] = [], module = 'M', clauseItem = clause) {
   const model = scriptedModel(steps);
   const approvals = Approvals.empty();
-  approvals.approve('clause', clause.id, clause, 'u');
+  approvals.approve('clause', clauseItem.id, clauseItem, 'u');
   for (const name of PROFILE_FILES) approvals.approve('profile', name, profile[name], 'u');
-  for (const tc of knownCases) approvals.approveCase(tc, [clause], 'u');
+  for (const tc of knownCases) approvals.approveCase(tc, [clauseItem], 'u');
   return {
     model,
     options: {
-      module: 'M', clauses: [clause], approvals, profile, knownCases,
+      module, clauses: [clauseItem], approvals, profile, knownCases,
       models: [{ ref: 'mock:planner', model }],
       budget: new BudgetTracker({ steps: 10, tokens: 100000, minutes: 1 }),
       resilience: { retries: 0, sleep: async () => {} },
@@ -51,6 +51,14 @@ describe('generateCases', () => {
     expect(options.approvals.record('case', good.id)).toBeUndefined();
     expect(options.approvals.record('clause', clause.id)).toEqual(clauseRecord);
     expect(JSON.stringify({ clauses: options.clauses, profile, knownCases: options.knownCases })).toBe(before);
+  });
+
+  it('接受中文模块名与中文条款 ID', async () => {
+    const zhClause = ClauseSchema.parse({ id: '登录-AC-1', text: '用户必须登录', source: { file: 'r.md', line: 1, excerpt: '用户必须登录' } });
+    const zhCase = { ...good, id: '登录-TC-1', covers: ['登录-AC-1'] };
+    const { model, options } = setup([finish([zhCase])], [], '登录', zhClause);
+    expect(await generateCases(options)).toMatchObject({ status: 'done', output: [zhCase] });
+    expect(JSON.stringify(model.doGenerateCalls[0]?.prompt)).toContain('登录');
   });
 
   it('能检索画像与已确认条款且不向模型暴露夹具命令', async () => {

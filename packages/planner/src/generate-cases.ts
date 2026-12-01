@@ -1,7 +1,7 @@
 import { runAgent, type AgentResult, type RunAgentOptions } from '@crosscheck/agent';
 import {
-  assertProfileApproved, EVIDENCE_TYPES, GateError, ModuleClausesSchema, selectPlannableClauses,
-  TestCaseSchema, type Approvals, type Clause, type Profile, type TestCase,
+  assertProfileApproved, EVIDENCE_TYPES, GateError, isModuleName, ModuleClausesSchema, normalizeModuleName,
+  selectPlannableClauses, TestCaseSchema, type Approvals, type Clause, type Profile, type TestCase,
 } from '@crosscheck/core';
 import { createProfileTools, createRequirementsTools } from '@crosscheck/tools';
 import { z } from 'zod';
@@ -62,8 +62,9 @@ export async function generateCases(options: GenerateCasesOptions): Promise<Agen
   if (options.signal?.aborted) {
     return { status: 'blocked', reason: 'interrupted', detail: '执行被中断', steps: 0, attempts: 0, modelAttempts: [], retried: false, messages: [] };
   }
-  const { module, approvals, profile, knownCases, models } = options;
-  if (!/^[A-Za-z0-9_]+$/.test(module)) throw new Error('模块名不合法');
+  const { approvals, profile, knownCases, models } = options;
+  const module = normalizeModuleName(options.module);
+  if (!isModuleName(module)) throw new Error('模块名不合法');
   const clauses = ModuleClausesSchema.parse(options.clauses);
   if (clauses.length === 0) throw new Error('没有可用于生成用例的已确认条款');
   if (!Array.isArray(models) || models.length === 0) throw new Error('模型列表不能为空');

@@ -52,11 +52,16 @@ it('解析新命令的参数', () => {
   expect(parseArgs(['review'])).toMatchObject({ command: 'review' });
   expect(parseArgs(['review', 'clauses', '--module', 'M09'])).toMatchObject({ command: 'review', view: 'clauses', modules: ['M09'] });
   expect(parseArgs(['review', 'results', '--run', '20261113T123456789Z-00000000000000000000000000000000'])).toMatchObject({ view: 'results', runId: '20261113T123456789Z-00000000000000000000000000000000' });
+  expect(parseArgs(['reqs', '--module', '登录'])).toMatchObject({ command: 'reqs', modules: ['登录'] });
+  expect(parseArgs(['run', '--module', '登录'])).toMatchObject({ command: 'run', modules: ['登录'] });
+  // 兼容汉字统一按 NFC 落盘和匹配：U+F900 → U+8C48
+  expect(parseArgs(['reqs', '--module', '豈'])).toMatchObject({ modules: ['豈'] });
 });
 it.each([
   ['reqs'], ['plan'], ['plan', '--module', 'M-1'], ['reqs', '--module', 'A', '--module', 'B'], ['init', '--module', 'M'],
   ['review', 'bogus'], ['review', '--run', 'bad'], ['review', '--case', 'M-TC-1'], ['unknown'],
   ['init', '--openapi'], ['plan', '--module', '../M'], ['review', '--module', 'A', '--module', 'B'],
+  ['reqs', '--module', '登录 模块'], ['reqs', '--module', '登录-模块'], ['run', '--module', '登录/模块'], ['run', '--module', '登录\n'],
   ['reqs', '--open'], ['report', '20261113T123456789Z-00000000000000000000000000000000', '--openapi', 'a.yaml'],
 ].map((args) => ({ args })))('拒绝新命令的错误参数$args', ({ args }) => {
   expect(() => parseArgs(args)).toThrow();

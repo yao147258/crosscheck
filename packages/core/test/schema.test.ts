@@ -8,6 +8,8 @@ import {
   ModuleCasesSchema,
   ModuleClausesSchema,
   TestCaseSchema,
+  isModuleName,
+  moduleOfId,
 } from '../src/index';
 
 const clause = {
@@ -36,6 +38,16 @@ describe('ClauseSchema', () => {
     expect(ClauseSchema.safeParse({ ...clause, id: 'AC3' }).success).toBe(false);
   });
 
+  it('接受中文模块前缀的条款 id', () => {
+    expect(ClauseSchema.safeParse({ ...clause, id: '登录-AC-001' }).success).toBe(true);
+  });
+
+  it('拒绝模块名中的空格、斜杠与连字符', () => {
+    for (const id of ['登 录-AC-1', '登录/模块-AC-1', '登录-模块-AC-1']) {
+      expect(ClauseSchema.safeParse({ ...clause, id }).success).toBe(false);
+    }
+  });
+
   it('模块内 id 重复时报错', () => {
     expect(ModuleClausesSchema.safeParse([clause, clause]).success).toBe(false);
   });
@@ -58,6 +70,26 @@ describe('TestCaseSchema', () => {
 
   it('模块内用例 id 重复时报错', () => {
     expect(ModuleCasesSchema.safeParse([testCase, testCase]).success).toBe(false);
+  });
+
+  it('接受中文模块前缀的用例 id', () => {
+    expect(TestCaseSchema.safeParse({ ...testCase, id: '登录-TC-1', covers: ['登录-AC-001'] }).success).toBe(true);
+  });
+});
+
+describe('moduleOfId', () => {
+  it('从中文模块 id 推断模块名', () => {
+    expect(moduleOfId('登录-AC-001')).toBe('登录');
+    expect(moduleOfId('登录-TC-007')).toBe('登录');
+  });
+});
+
+describe('isModuleName', () => {
+  it('按 UTF-8 编码字节限制模块名长度', () => {
+    expect(isModuleName('M'.repeat(200))).toBe(true);
+    expect(isModuleName('M'.repeat(201))).toBe(false);
+    expect(isModuleName('登'.repeat(66))).toBe(true);
+    expect(isModuleName('登'.repeat(67))).toBe(false);
   });
 });
 

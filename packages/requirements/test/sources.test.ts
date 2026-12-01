@@ -14,8 +14,12 @@ describe('prepareDocuments', () => {
     expect(docs[0]?.text).toBe('第一行\r\n第二行');
   });
 
-  it.each(['', 'M-01', '../x', '模块', 'M 01', 'M01\n'])('拒绝非法模块 %j', (module) => {
+  it.each(['', 'M-01', '../x', '登录 模块', 'M 01', 'M01\n'])('拒绝非法模块 %j', (module) => {
     expect(() => prepareDocuments(module, [document])).toThrow();
+  });
+
+  it('接受中文模块名', () => {
+    expect(prepareDocuments('登录', [document])).toEqual([document]);
   });
 
   it('拒绝空数组、空正文和重复文件', () => {
@@ -42,7 +46,7 @@ describe('prepareDocuments', () => {
   it('入口错误不泄露文档内容', () => {
     const secret = 'SECRET_文档全文';
     try {
-      prepareDocuments('非法模块', [{ file: 'a', text: secret }]);
+      prepareDocuments('非法 模块', [{ file: 'a', text: secret }]);
       throw new Error('应当拒绝');
     } catch (error) {
       expect(String(error)).not.toContain(secret);
@@ -79,6 +83,12 @@ describe('clausesForDocuments', () => {
     expect(schema.safeParse([clause(2, '必须登录'), clause(2, '必须登录')]).success).toBe(false);
   });
 
+  it('接受中文模块名并以中文前缀校验条款 ID', () => {
+    const schema = clausesForDocuments('登录', [document]);
+    expect(schema.safeParse([clause(2, '必须登录', document.file, '登录-AC-001')]).success).toBe(true);
+    expect(schema.safeParse([clause(2, '必须登录', document.file, 'M01-AC-001')]).success).toBe(false);
+  });
+
   it('重复 ID 的错误不回显模型提交的正文', () => {
     const secret = '敏感正文_测试标记';
     const schema = clausesForDocuments('M01', [{ file: 'a', text: secret }]);
@@ -109,7 +119,7 @@ describe('clausesForDocuments', () => {
   });
 
   it('构造 schema 时同样验证输入', () => {
-    expect(() => clausesForDocuments('非法', [document])).toThrow();
+    expect(() => clausesForDocuments('非法 模块', [document])).toThrow();
     expect(() => clausesForDocuments('M01', [])).toThrow();
   });
 });

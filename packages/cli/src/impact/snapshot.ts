@@ -2,7 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, opendir, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import YAML from 'yaml';
-import { ModuleCasesSchema, ModuleClausesSchema, NotesTextSchema, decodeNotesUtf8, parseNotesRequirementDocs, PROFILE_FILES, PROFILE_SCHEMAS, ProfileSchema, ProjectConfigSchema, type ImpactSnapshot } from '@crosscheck/core';
+import { isModuleName, ModuleCasesSchema, ModuleClausesSchema, normalizeModuleName, NotesTextSchema, decodeNotesUtf8, parseNotesRequirementDocs, PROFILE_FILES, PROFILE_SCHEMAS, ProfileSchema, ProjectConfigSchema, type ImpactSnapshot } from '@crosscheck/core';
 import { createDiskDocLister, createProjectReader, DocFileLimitError, expandRequirementDocs, isSafeProjectPath, parseDocEntry, ProjectHostError, type DocDirLister } from '@crosscheck/discovery';
 import { ImpactHostError, ImpactInputError, openBaseline } from './git';
 export { ImpactHostError, ImpactInputError } from './git';
@@ -163,8 +163,8 @@ export async function loadImpactSnapshots(project: string, since: string, signal
             }
           } else {
             const clause = file.startsWith(`${dirs[0]}/`); const values = clause ? ModuleClausesSchema.parse(data) : ModuleCasesSchema.parse(data);
-            const module = path.posix.basename(file).replace(/\.ya?ml$/i, '');
-            if (!/^[A-Za-z0-9_]+$/.test(module) || values.some((v) => v.id.split('-')[0] !== module)) throw new Error();
+            const module = normalizeModuleName(path.posix.basename(file).replace(/\.ya?ml$/i, ''));
+            if (!isModuleName(module) || values.some((v) => normalizeModuleName(v.id.split('-')[0] ?? '') !== module)) throw new Error();
             for (const value of values) { const k = clause ? 'clause' : 'case'; snap.nodes.push({ kind: k, key: `${k}:${value.id}`, id: value.id, file, value }); }
           }
         }

@@ -22,6 +22,8 @@ pnpm --filter crosscheck exec crosscheck --help
 
 推荐流程（在交互会话中执行）：`/init → /reqs → /review clauses → /plan → /review cases → /run`。`/init` 一次完成笔记与画像的生成、自动确认和待确认画像的人工审核交接。也可按 [完整手工接入指南](docs/manual-integration.md) 手工准备七画像、条款与用例；指南中的独立 approveCase 脚本仍可用。尚无 npm 发布或 npx 可用承诺。
 
+**模块名：** `/reqs`、`/plan`、`/review`、`/run` 的 `--module` 接受汉字、英文字母、数字和下划线，UTF-8 编码后最长 200 字节；输入统一按 NFC 规范化后作为 `.crosscheck/requirements/`、`.crosscheck/cases/` 的文件名和条款/用例 ID 前缀。`/reqs`、`/plan` 的模块名不能含连字符（`-`，它是 ID 分隔符）；`/review`、`/run` 沿用可含连字符的历史选择语义。同一模块名应贯穿整条流程。Unicode 规范化仅覆盖本机输入与本程序写入的文件名，不保证与外部工具或跨平台文件系统产生的文件名等价。
+
 | 命令 | 用途 |
 |---|---|
 | `run` | 执行已确认用例 |

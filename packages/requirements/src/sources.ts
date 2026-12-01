@@ -1,4 +1,4 @@
-import { ClauseSchema, type Clause } from '@crosscheck/core';
+import { ClauseSchema, isModuleName, normalizeModuleName, type Clause } from '@crosscheck/core';
 import { z } from 'zod';
 
 export interface RequirementDocument {
@@ -10,7 +10,7 @@ const MEBIBYTE = 1024 * 1024;
 const normalizeNewlines = (text: string): string => text.replace(/\r\n/g, '\n');
 
 export function prepareDocuments(module: string, documents: RequirementDocument[]): RequirementDocument[] {
-  if (!/^[A-Za-z0-9_]+$/.test(module)) throw new Error('模块名不合法');
+  if (!isModuleName(normalizeModuleName(module))) throw new Error('模块名不合法');
   if (!Array.isArray(documents) || documents.length === 0) throw new Error('需求文档不能为空');
 
   const files = new Set<string>();
@@ -33,7 +33,8 @@ export function prepareDocuments(module: string, documents: RequirementDocument[
 }
 
 export function clausesForDocuments(module: string, documents: RequirementDocument[]): z.ZodType<Clause[]> {
-  const texts = new Map(prepareDocuments(module, documents).map(({ file, text }) => [file, text]));
+  const name = normalizeModuleName(module);
+  const texts = new Map(prepareDocuments(name, documents).map(({ file, text }) => [file, text]));
   return z.array(ClauseSchema).superRefine((clauses, ctx) => {
     const seen = new Set<string>();
     clauses.forEach((clause, index) => {
@@ -41,7 +42,7 @@ export function clausesForDocuments(module: string, documents: RequirementDocume
         ctx.addIssue({ code: 'custom', path: [index, 'id'], message: '条款 ID 重复' });
       }
       seen.add(clause.id);
-      if (!clause.id.startsWith(`${module}-AC-`)) {
+      if (!clause.id.startsWith(`${name}-AC-`)) {
         ctx.addIssue({ code: 'custom', path: [index, 'id'], message: '条款 ID 不属于指定模块' });
       }
       const { file, line } = clause.source;

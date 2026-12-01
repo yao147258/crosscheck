@@ -93,6 +93,25 @@ it('reqs 初次写草稿且不写确认记录，重跑仅保留真正已确认�
   expect(out.join('\n')).toContain('保留已确认 1 条');
 });
 
+it('中文模块名贯通条款提取与用例生成', async () => {
+  const { root, artifacts } = await project();
+  const zhClause = ClauseSchema.parse({ id: '登录-AC-1', text: '用户可以下单', source: { file: 'docs/需求.md', line: 1, excerpt: '用户可以下单' } });
+  const extractor = scriptedModel([finish([zhClause])]);
+  expect(await cliMain(['reqs', '--module', '登录', '--project', root], { log: () => {}, dependencies: deps(extractor) })).toBe(0);
+  expect(await artifacts.loadClauses('登录')).toEqual([zhClause]);
+  expect(await artifacts.listModules('requirements')).toEqual(['登录']);
+
+  const approvals = Approvals.empty();
+  await approveProfile(artifacts, approvals);
+  approvals.approve('clause', zhClause.id, zhClause, '人工');
+  await approvals.save(artifacts);
+
+  const zhCase = TestCaseSchema.parse({ id: '登录-TC-1', covers: ['登录-AC-1'], fixtures: [], actor: 'guest', steps: ['下单'], expectations: [{ id: 'E1', text: '返回订单号', evidence: ['network'] }] });
+  const planner = scriptedModel([finish([zhCase])]);
+  expect(await cliMain(['plan', '--module', '登录', '--project', root], { log: () => {}, dependencies: deps(planner) })).toBe(0);
+  expect(await artifacts.loadCases('登录')).toEqual([zhCase]);
+});
+
 it.each([['reqs', 'extractor'], ['plan', 'planner']] as const)('%s 每次实际请求仅记一次并归入 %s', async (command, role) => {
   const { root } = await plannableProject();
   const model = scriptedModel([finish(command === 'reqs' ? [c2] : [case1])]);

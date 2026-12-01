@@ -36,6 +36,13 @@ describe('ArtifactStore', () => {
     expect(await store.loadCases('NOPE')).toEqual([]);
   });
 
+  it('中文模块名可往返读写并出现在模块列表', async () => {
+    const zh: Clause = { ...clause, id: '登录-AC-1' };
+    await store.saveClauses('登录', [zh]);
+    expect(await store.loadClauses('登录')).toEqual([zh]);
+    expect(await store.listModules('requirements')).toEqual(['登录']);
+  });
+
   it('拒绝逃逸出 .crosscheck 的路径', () => {
     expect(() => store.resolve('../src/app.ts')).toThrow(ArtifactError);
   });
