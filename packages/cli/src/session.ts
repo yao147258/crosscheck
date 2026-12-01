@@ -12,6 +12,7 @@ import { compactContext, needsCompaction } from './chat-compaction';
 import { buildChatMessages, estimateChatInput, FIXED_CHAT_SYSTEM, wrapSnapshot, type ContextTurn } from './chat-context';
 import { createCommandUsageObserver, createSessionTextNormalizer, loadModelContext, resolveModels, withInterrupt, withSessionUsageContext, type CommandDependencies } from './context';
 import { formatUsageReport, formatUsageTotal } from './session-usage';
+import { moduleSelectionError } from './module-selection';
 import { cliMain } from './main';
 import cliPackage from '../package.json';
 import { SessionStore, SessionStoreError, type SessionSnapshot } from './session-store';
@@ -277,11 +278,18 @@ export function createDispatcher(deps: CommandDependencies, session?: SessionSta
     }
     const projectIndex = tokens.indexOf('--project');
     if (tokens[0] === 'review') {
+      let args: CliArgs;
       try {
-        const args = parseArgs(tokens);
+        args = parseArgs(tokens);
         if (session && projectIndex < 0) args.project = session.project;
-        return { kind: 'review', args };
       } catch (error) { return { kind: 'log', code: 2, lines: [error instanceof Error ? error.message : String(error)] }; }
+      // clauses/cases 视图在打开界面前按模块位置参数精确校验；宿主读取异常照常向上传播，不当作参数错误。
+      if (args.view === 'clauses' || args.view === 'cases') {
+        const kind = args.view === 'clauses' ? 'requirements' : 'cases';
+        const message = await moduleSelectionError(new ArtifactStore(args.project), kind, args.modules?.[0]);
+        if (message !== undefined) return { kind: 'log', code: 2, lines: [message] };
+      }
+      return { kind: 'review', args };
     }
     let pending: ProfileFile[] | undefined;
     // init 与 profile 都经 profileCommand 合成 environments，都要把询问接到会话槽位；

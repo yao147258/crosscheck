@@ -2,6 +2,7 @@ import { ArtifactStore, loadUserModelConfigSnapshot, resolveReviewer } from '@cr
 import { createEditorHost, createOpener, runReview, type RunReviewOptions } from '@crosscheck/tui';
 import type { CliArgs } from './args';
 import { createSessionTextNormalizer, withInterrupt, type CommandDependencies } from './context';
+import { moduleSelectionError } from './module-selection';
 
 export interface ReviewDependencies {
   isTTY?: boolean;
@@ -23,10 +24,9 @@ export async function reviewCommand(args: CliArgs, log: (s: string) => void, dep
     // clauses/cases 视图按模块位置参数精确筛选：模块不存在时在打开界面前拒绝并列出可选模块。
     if (args.view === 'clauses' || args.view === 'cases') {
       const kind = args.view === 'clauses' ? 'requirements' : 'cases';
-      const available = await artifacts.listModules(kind);
-      const module = args.modules?.[0];
-      if (module !== undefined && !available.includes(module)) {
-        log(`模块不存在：${module}${available.length ? `；可选模块：${available.join('、')}` : '；当前没有模块'}`);
+      const message = await moduleSelectionError(artifacts, kind, args.modules?.[0]);
+      if (message !== undefined) {
+        log(message);
         return 2;
       }
     }

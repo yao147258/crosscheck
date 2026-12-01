@@ -1,4 +1,4 @@
-import { ArtifactError, GateError, exitCodeFor, loadUserModelConfig, loadVerifiedRunInputs, type ArtifactStore, type RunResult, type RunInputOptions, type UserModelConfig } from '@crosscheck/core';
+import { ArtifactError, GateError, SelectionError, exitCodeFor, loadUserModelConfig, loadVerifiedRunInputs, type ArtifactStore, type RunResult, type RunInputOptions, type UserModelConfig } from '@crosscheck/core';
 import { createUsageObservationScope, ModelConfigError, resolveRole, type ResolveOptions, type ResilienceOptions, type UsageContext, type UsageObservationScope } from '@crosscheck/models';
 import { type BrowserHostOptions, type HttpTransport, type PgConnection } from '@crosscheck/tools';
 import { RunStore } from './store/run-store';
@@ -35,7 +35,7 @@ export async function runSuite(options: RunSuiteOptions): Promise<SuiteOutcome> 
   const apiKeys = Object.fromEntries(Object.entries(userConfig.providers).map(([name, provider]) => [name, provider.apiKey]));
   const modelOptions = { ...options.modelOptions, apiKeys };
   try { input = await loadVerifiedRunInputs(options.artifacts, { environment: options.environment, modules: options.modules, caseIds: options.caseIds }, userConfig); }
-  catch (error) { return { exitCode: error instanceof GateError || error instanceof ArtifactError && !error.cause ? 2 : 3, interrupted: !!options.signal?.aborted, error: error instanceof GateError ? error.message : '运行输入读取或审批校验失败' }; }
+  catch (error) { return { exitCode: error instanceof GateError || error instanceof ArtifactError && !error.cause ? 2 : 3, interrupted: !!options.signal?.aborted, error: error instanceof GateError || error instanceof SelectionError ? error.message : '运行输入读取或审批校验失败' }; }
   // 全部用例在结构检查即拒绝时，不解析任何模型、认证或服务秘密。
   const runnable = input.cases.some(tc => !preflight(input, tc));
   const sourceEnv = runnable ? options.env ?? options.modelOptions?.env ?? process.env : {};

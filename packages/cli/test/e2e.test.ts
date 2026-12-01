@@ -152,7 +152,10 @@ it('完成case恢复不重放，输入变化/筛选未知与空交集不全绿',
   expect((await launch(s, 'pass', ['--resume', saved.id])).code).toBe(0); expect(s.counts().actions).toBe(1);
   await s.artifacts.saveClauses('M', [{ ...s.clause, text: '变化' }]); s.approvals.approve('clause', s.clause.id, { ...s.clause, text: '变化' }, '人工'); await s.approvals.save(s.artifacts);
   expect((await launch(s, 'pass', ['--resume', saved.id])).code).toBe(2); expect(s.counts().actions).toBe(1);
-  expect((await launch(s, 'pass', ['unknown'])).code).toBe(2);
+  const unknownModule = await launch(s, 'pass', ['unknown']);
+  expect(unknownModule.code).toBe(2);
+  expect(unknownModule.stdout).toContain('未知模块：unknown');
+  expect(unknownModule.stdout).toContain('可选模块：');
   expect((await launch(s, 'pass', ['M', '--case', 'N-TC-9'])).code).toBe(2);
   const fresh = await launch(s); expect(fresh.code).toBe(2); expect(s.counts().actions).toBe(1);
   const ids = await s.artifacts.list('runs');
