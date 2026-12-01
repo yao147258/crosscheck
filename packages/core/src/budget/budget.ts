@@ -1,6 +1,6 @@
 import type { BudgetLimits } from '../schema/config';
 
-/** 单个用例的步数 / token / 时长预算；minutes 为 null 表示不限时，且内部不使用其他"无限"表示。 */
+/** 单个用例的步数 / token / 时长预算；tokens 或 minutes 为 null 表示该项不设上限，且内部不使用其他"无限"表示。 */
 export class BudgetTracker {
   private steps = 0;
   private tokens = 0;
@@ -29,7 +29,7 @@ export class BudgetTracker {
   exhausted(): string | null {
     const { steps, tokens, minutes } = this.limits;
     if (this.steps >= steps) return `步数预算耗尽（${this.steps}/${steps}）`;
-    if (this.tokens >= tokens) return `token 预算耗尽（${this.tokens}/${tokens}）`;
+    if (tokens !== null && this.tokens >= tokens) return `token 预算耗尽（${this.tokens}/${tokens}）`;
     if (minutes !== null && this.now() - this.startedAt >= minutes * 60_000) return `时长预算耗尽（${minutes} 分钟）`;
     return this.parent?.exhausted() ?? null;
   }
@@ -49,27 +49,28 @@ export class BudgetTracker {
    */
   overrun(): string | null {
     const { tokens, minutes } = this.limits;
-    if (this.tokens > tokens) return `token 预算耗尽（${this.tokens}/${tokens}）`;
+    if (tokens !== null && this.tokens > tokens) return `token 预算耗尽（${this.tokens}/${tokens}）`;
     if (minutes !== null && this.now() - this.startedAt > minutes * 60_000) return `时长预算耗尽（${minutes} 分钟）`;
     return this.parent?.overrun() ?? null;
   }
 
-  /** 剩余步数、token、时长，均不为负；子账本同时受父账本约束。不限时时 ms 为 Infinity。 */
+  /** 剩余步数、token、时长，均不为负；子账本同时受父账本约束。不限 token 或不限时时对应剩余值为 Infinity。 */
   remaining(): { steps: number; tokens: number; ms: number } {
-    const own = { steps: Math.max(0, this.limits.steps - this.steps), tokens: Math.max(0, this.limits.tokens - this.tokens), ms: this.remainingMs() };
+    const own = { steps: Math.max(0, this.limits.steps - this.steps), tokens: this.limits.tokens === null ? Infinity : Math.max(0, this.limits.tokens - this.tokens), ms: this.remainingMs() };
     if (!this.parent) return own;
     const up = this.parent.remaining();
     return { steps: Math.min(own.steps, up.steps), tokens: Math.min(own.tokens, up.tokens), ms: own.ms };
   }
 
-  /** 派生子账本：上限取 cap 与剩余额度×share 的较小值，保证父代理留有收尾额度。父账本不限时且未指定 cap.minutes 时，子账本同样不限时。 */
+  /** 派生子账本：上限取 cap 与剩余额度×share 的较小值，保证父代理留有收尾额度。父账本不限 token/时长且未指定对应 cap 时，子账本同样不限。 */
   child(cap: Partial<BudgetLimits> = {}, share = 0.5): BudgetTracker {
     if (!(share > 0 && share <= 1)) throw new Error('子预算比例必须在 (0, 1] 内');
     const r = this.remaining();
     const derived = cap.minutes ?? (r.ms === Infinity ? null : (r.ms * share) / 60_000);
+    const derivedTokens = cap.tokens ?? (r.tokens === Infinity ? null : Math.floor(r.tokens * share));
     const limits: BudgetLimits = {
       steps: Math.max(1, Math.min(cap.steps ?? Infinity, Math.floor(r.steps * share))),
-      tokens: Math.max(1, Math.min(cap.tokens ?? Infinity, Math.floor(r.tokens * share))),
+      tokens: derivedTokens === null ? null : Math.max(1, derivedTokens),
       minutes: derived !== null && Number.isFinite(derived) ? derived : null,
     };
     return new BudgetTracker(limits, this.now, this);

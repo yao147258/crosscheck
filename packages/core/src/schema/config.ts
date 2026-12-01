@@ -25,7 +25,8 @@ const UserProviderSchema = ProviderConfigSchema.extend({
 
 export const BudgetLimitsSchema = z.object({
   steps: z.number().int().positive().default(60),
-  tokens: z.number().int().positive().default(400000),
+  /** 显式 null 表示不限；省略时仍取默认值 400000。 */
+  tokens: z.number().int().positive().nullish().default(400000),
   /** 显式 null 表示不限时；省略时仍取默认值 10。 */
   minutes: z.number().positive().nullish().default(10),
 });
@@ -34,7 +35,8 @@ export type BudgetLimits = z.infer<typeof BudgetLimitsSchema>;
 /** 扫描（init 笔记、profile 探索）预算，需多轮读文件，缺省值高于单用例预算。 */
 export const DiscoveryBudgetSchema = z.object({
   steps: z.number().int().positive().default(80),
-  tokens: z.number().int().positive().default(600000),
+  /** 显式 null 表示不限；省略时仍取默认值 600000。 */
+  tokens: z.number().int().positive().nullish().default(600000),
   /** 显式 null 表示不限时；省略时仍取默认值 15。 */
   minutes: z.number().positive().nullish().default(15),
 });

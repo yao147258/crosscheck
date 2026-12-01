@@ -23,11 +23,11 @@ export async function readCleanLines(reader: ProjectReader, file: string, signal
   return sanitizeMultiline(text).split('\n').map((line) => clean(line.replace(/\r$/, '')));
 }
 
-/** 剩余步数 ≤ 5，或剩余 token、时长低于 15% 时视为即将耗尽。 */
+/** 剩余步数 ≤ 5，或剩余 token、时长低于 15% 时视为即将耗尽；对应项不限（Infinity）时永不视为耗尽。 */
 export function budgetLow(budget: BudgetTracker): boolean {
   const left = budget.remaining();
   const used = budget.snapshot();
-  const ratio = (rest: number, spent: number) => rest + spent > 0 ? rest / (rest + spent) : 0;
+  const ratio = (rest: number, spent: number) => !Number.isFinite(rest) ? 1 : rest + spent > 0 ? rest / (rest + spent) : 0;
   return left.steps <= 5 || ratio(left.tokens, used.tokens) < 0.15 || ratio(left.ms, used.elapsedMs) < 0.15;
 }
 

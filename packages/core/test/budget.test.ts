@@ -117,3 +117,41 @@ describe('BudgetTracker.minutes 为 null（不限时）', () => {
     expect(tracker.exhausted()).toBeNull();
   });
 });
+
+describe('BudgetTracker.tokens 为 null（不限 token）', () => {
+  const unlimited = { steps: 2, tokens: null, minutes: 1 };
+
+  it('token 再多也不触发 exhausted，步数预算仍然生效', () => {
+    const b = new BudgetTracker(unlimited, () => 0);
+    b.recordTokens(10_000_000);
+    b.recordStep();
+    b.recordStep();
+    expect(b.exhausted()).toBe('步数预算耗尽（2/2）');
+  });
+
+  it('token 再多也不触发 overrun，时长预算仍然生效', () => {
+    let t = 0;
+    const b = new BudgetTracker(unlimited, () => t);
+    b.recordTokens(10_000_000);
+    t = 60_001;
+    expect(b.overrun()).toBe('时长预算耗尽（1 分钟）');
+  });
+
+  it('remaining().tokens 为 Infinity，child() 派生子账本同样不限 token', () => {
+    const b = new BudgetTracker(unlimited, () => 0);
+    expect(b.remaining()).toEqual({ steps: 2, tokens: Infinity, ms: 60_000 });
+    const child = b.child();
+    expect(child.remaining().tokens).toBe(Infinity);
+    // 子账本不限 token，但父账本记录仍计入
+    child.recordTokens(10_000_000);
+    expect(b.snapshot().tokens).toBe(10_000_000);
+    expect(b.remaining().tokens).toBe(Infinity);
+  });
+
+  it('resume 保持不限 token', () => {
+    const tracker = BudgetTracker.resume({ steps: 10, tokens: null, minutes: 5 }, { steps: 4, tokens: 600 });
+    expect(tracker.remaining().tokens).toBe(Infinity);
+    expect(tracker.exhausted()).toBeNull();
+    expect(tracker.overrun()).toBeNull();
+  });
+});

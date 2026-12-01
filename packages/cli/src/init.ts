@@ -18,7 +18,11 @@ import { reviewCommand } from './review';
 
 export { NOTES_FILE } from './notes-path';
 export const CONFIG_TEMPLATE = {
-  budget: { perCase: { steps: 60, tokens: 400000, minutes: 10 } },
+  // steps 10000、tokens 不限、时长不限：默认给宽裕执行空间，用户可按需收紧。
+  budget: {
+    perCase: { steps: 10000, tokens: null, minutes: null },
+    discovery: { steps: 10000, tokens: null, minutes: null },
+  },
   requirementsDocs: [] as string[],
 };
 

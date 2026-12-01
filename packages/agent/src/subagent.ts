@@ -131,9 +131,11 @@ async function runSubAgentsInScope<O>(parent: ParentContext, specs: SubAgentSpec
   for (const spec of specs) selectSubAgentTools(parent, spec);
   const share = (opts.share ?? 0.5) / Math.max(1, specs.length);
   const rem = parent.budget.remaining();
+  // 父账本不限 token 时不预分份额（undefined），由 child() 按父账本同样派生为不限。
+  const splitTokens = rem.tokens === Infinity ? undefined : Math.max(1, Math.floor(rem.tokens * share));
   const caps = specs.map((spec): Partial<BudgetLimits> => ({
     steps: Math.min(spec.cap?.steps ?? Infinity, Math.max(1, Math.floor(rem.steps * share))),
-    tokens: Math.min(spec.cap?.tokens ?? Infinity, Math.max(1, Math.floor(rem.tokens * share))),
+    ...(spec.cap?.tokens !== undefined ? { tokens: spec.cap.tokens } : splitTokens !== undefined ? { tokens: splitTokens } : {}),
     ...(spec.cap?.minutes !== undefined ? { minutes: spec.cap.minutes } : {}),
   }));
   const controller = new AbortController();
