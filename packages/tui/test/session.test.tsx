@@ -136,16 +136,18 @@ it('PageUp/PageDown 按屏翻看历史并限制在边界内', async () => {
   expect(frame(ui).split('\n').at(-2)).toContain('>');
 });
 
-it('没有命令候选时 ↑/↓ 逐行滚动历史', async () => {
+it('没有命令候选时 ↑/↓ 切换历史输入而非滚动消息', async () => {
   const ui = render(<SessionApp options={longReply(30)} />);
   resize(ui, 8);
   ui.stdin.write('你好'); ui.stdin.write(KEYS.enter);
   await waitFor(() => frame(ui).includes('回复行29'));
+  // ↑ 回填刚才的输入，消息仍贴在最新位置。
   ui.stdin.write(KEYS.up);
-  await waitFor(() => !frame(ui).includes('回复行29'));
-  expect(frame(ui)).toContain('回复行28');
+  await waitFor(() => frame(ui).includes('> 你好'));
+  expect(frame(ui)).toContain('回复行29');
+  // ↓ 回到空草稿。
   ui.stdin.write(KEYS.down);
-  await waitFor(() => frame(ui).includes('回复行29'));
+  await waitFor(() => frame(ui).split('\n').at(-2)?.trim() === '>');
 });
 
 it('鼠标滚轮翻看历史且不写入输入框', async () => {

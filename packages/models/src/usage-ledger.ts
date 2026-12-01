@@ -13,7 +13,7 @@ export type UsageNumbers = {
 
 export type UsageEvent = {
   version: 1; id: string; time: string; projectKey: string;
-  sessionId: string | null; command: 'chat' | 'init' | 'profile' | 'reqs' | 'plan' | 'run';
+  sessionId: string | null; command: 'chat' | 'init' | 'profile' | 'reqs' | 'plan' | 'run' | 'btw';
   purpose: 'request' | 'compact' | 'title'; role: 'extractor' | 'planner' | 'executor' | 'reviewer';
   configuredRef: string; provider: string; modelId: string;
   status: 'success' | 'error' | 'cancelled'; usage: UsageNumbers;
@@ -109,7 +109,7 @@ function validEvent(value: unknown, projectKey: string): value is UsageEvent {
     || !Number.isFinite(Date.parse(value.time)) || new Date(value.time).toISOString() !== value.time
     || value.projectKey !== projectKey || !/^[0-9a-f]{64}$/.test(projectKey)
     || !(value.sessionId === null || (typeof value.sessionId === 'string' && value.sessionId.length > 0))
-    || !['chat', 'init', 'profile', 'reqs', 'plan', 'run'].includes(value.command as string)
+    || !['chat', 'init', 'profile', 'reqs', 'plan', 'run', 'btw'].includes(value.command as string)
     || !['request', 'compact', 'title'].includes(value.purpose as string)
     || !['extractor', 'planner', 'executor', 'reviewer'].includes(value.role as string)
     || !['success', 'error', 'cancelled'].includes(value.status as string)
