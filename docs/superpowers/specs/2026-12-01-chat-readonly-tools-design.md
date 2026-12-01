@@ -25,7 +25,7 @@
 | `list_runs` | `{ limit?: number }`，默认 10，范围 1–50 | 最近运行：ID、开始时间、状态、选中用例数；不读取汇总 |
 | `run_report` | `{ runId?: string }`，默认最新运行（任意状态） | 运行清单、结果状态与计数、每条 FAIL/DISPUTED/UNCLEAR/BLOCKED 的用例 ID、预期 ID 与文本、执行者/复核者理由、用例 suggestions、drift、可靠性错误、待裁决状态；最新运行未完成时返回状态与不可用原因，并提示最近一次已完成运行的 ID 供继续查询 |
 | `list_requirements` | `{ module?: string }` | 条款 ID、模块、状态（active/unclear）、确认状态、条款文本 |
-| `list_cases` | `{ module?: string }` | 用例 ID、模块、确认状态、标题、预期数量、覆盖的条款 |
+| `list_cases` | `{ module?: string }` | 用例 ID、模块、确认状态、首个步骤摘要、预期数量、覆盖的条款 |
 | `compare_runs` | `{ baseRunId?: string, currentRunId?: string }`，默认最近两次已完成运行 | 两次运行的状态计数差、逐用例与逐预期的变化：新增失败、已修复、状态变化、仅单侧存在 |
 | `case_history` | `{ caseId: string, limit?: number }`，默认 10，范围 1–30 | 该用例在最近若干次已完成运行中的状态、各预期状态、尝试次数、可靠性错误数 |
 
@@ -33,7 +33,7 @@
 
 1. 单个工具结果序列化后最多 12,000 字符；超出时截断并标记 `truncated: true` 与原始条数。
 2. 列表类工具最多返回 300 条记录；`run_report` 最多返回 60 条问题预期，单条理由截断至 600 字符，文本截断至 400 字符。
-3. 数据缺失或不完整时返回 `{ available: false, reason }`（例如运行未完成、汇总缺失、工件损坏），不抛异常；参数非法（如格式错误的 runId 或 caseId、超出范围的 limit）同样返回不可用原因。只有宿主读取异常才转为工具错误。
+3. 数据缺失或不完整时返回 `{ available: false, reason }`（例如运行未完成、汇总缺失、工件损坏），不抛异常；运行/用例标识非法同样返回不可用原因；超出范围的 `limit` 由工具参数校验直接拒绝。只有宿主读取异常才转为工具错误。
 4. 运行详情与对比只读 `runs/<runId>/results.json` 与 `manifest.json`；期望文本与用例标题从 `runs/<runId>/input.json` 的历史展示快照读取，新增只读函数避免加载证据字节。无展示快照时降级为仅 ID 与判定理由。
 5. `compare_runs` 以 `caseId + expectationId` 对齐；某侧新增或缺失的用例单独列出，不推测归属。默认仅比较已完成运行；指定未完成运行时返回不可用原因。
 6. `case_history` 从新到旧扫描已完成运行，命中用例的所有尝试单独列出，不把多次尝试合并为一次。
