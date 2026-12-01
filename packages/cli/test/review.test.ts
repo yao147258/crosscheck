@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
+import { ArtifactStore } from '@crosscheck/core';
 import type { RunReviewOptions } from '@crosscheck/tui';
 import { cliMain } from '../src/main';
 import { reviewCommand } from '../src/review';
@@ -21,11 +22,17 @@ it('无法确定确认人时退出 2', async () => {
 
 it.each([
   { view: 'profile', extra: [], expected: { view: 'profile' } },
-  { view: 'clauses', extra: ['--module', 'M'], expected: { view: 'clauses', module: 'M' } },
-  { view: 'cases', extra: ['--module', 'M'], expected: { view: 'cases', module: 'M' } },
+  { view: 'clauses', extra: ['M'], expected: { view: 'clauses', module: 'M' } },
+  { view: 'cases', extra: ['M'], expected: { view: 'cases', module: 'M' } },
   { view: 'results', extra: ['--run', '20261116T000000000Z-00000000000000000000000000000000'], expected: { view: 'results', runId: '20261116T000000000Z-00000000000000000000000000000000' } },
 ])('传递 $view 视图与参数，环境确认人去空白且优先于系统用户名', async ({ view, extra, expected }) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'cli-review-')); roots.push(root);
+  // clauses 与 cases 视图按模块位置参数校验，临时项目需真实存在模块 M。
+  if (view === 'clauses' || view === 'cases') {
+    const artifacts = new ArtifactStore(root);
+    await artifacts.saveClauses('M', []);
+    await artifacts.saveCases('M', []);
+  }
   let received: RunReviewOptions | undefined;
   expect(await cliMain(['review', view, ...extra, '--project', root], {
     log: () => {}, dependencies: { env: { CROSSCHECK_REVIEWER: ' 王五 ', EDITOR: 'notepad' }, review: { isTTY: true, userInfo: () => ({ username: '系统用户' }), runReview: async (o) => { received = o; return 0; } } },
@@ -33,6 +40,22 @@ it.each([
   expect(received).toMatchObject({ reviewer: '王五', ...expected });
   expect(received?.artifacts.root).toBe(path.join(root, '.crosscheck'));
   expect(received?.editor.edit).toBeTypeOf('function'); expect(received?.open).toBeTypeOf('function');
+});
+
+it('指定不存在的模块时退出 2 并列出可选模块', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cli-review-')); roots.push(root);
+  const artifacts = new ArtifactStore(root);
+  await artifacts.saveClauses('登录', []);
+  let started = false;
+  const lines: string[] = [];
+  const code = await cliMain(['review', 'clauses', '不存在', '--project', root], {
+    log: (line) => lines.push(line),
+    dependencies: { env: { CROSSCHECK_REVIEWER: '人工' }, review: { isTTY: true, runReview: async () => { started = true; return 0; } } },
+  });
+  expect(code).toBe(2);
+  expect(started).toBe(false);
+  expect(lines.join('\n')).toContain('模块不存在：不存在');
+  expect(lines.join('\n')).toContain('可选模块：登录');
 });
 
 it('审核命令将内部画像筛选交给 TUI', async () => {

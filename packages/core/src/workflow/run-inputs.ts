@@ -33,7 +33,9 @@ function assertUnique(items: { id: string }[], label: string): void {
   }
 }
 function assertKnown(requested: string[] | undefined, available: string[], label: string): void {
-  for (const name of requested ?? []) if (!available.includes(name)) throw new ArtifactError(`未知${label}：${name}`);
+  for (const name of requested ?? []) {
+    if (!available.includes(name)) throw new ArtifactError(`未知${label}：${name}；可选${label}：${available.join('、') || '无'}`);
+  }
 }
 
 /** 纯读取和验证入口；只有此函数成功返回后，宿主才能启动进程、网络或真实模型。 */

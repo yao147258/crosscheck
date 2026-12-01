@@ -125,7 +125,7 @@ describe('画像与运行输入', () => {
     await store.saveCases('M', [{ ...tc, actor: 'missing' }]);
     await expect(loadInputs(store)).rejects.toThrow(/actor|角色/);
     await store.saveCases('M', [tc]);
-    await expect(loadInputs(store, { modules: ['missing'] })).rejects.toThrow('模块');
+    await expect(loadInputs(store, { modules: ['missing'] })).rejects.toThrow(/未知模块：missing.*可选模块：M/);
     await expect(loadInputs(store, { caseIds: ['M-TC-9'] })).rejects.toThrow('用例');
     await expect(loadInputs(store, { environment: 'missing' })).rejects.toThrow('环境');
     await store.writeYaml('config.yaml', { models, defaultEnvironment: 'missing' });
