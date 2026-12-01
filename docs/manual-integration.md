@@ -50,14 +50,16 @@ crosscheck
 /init
 # 如需指定 OpenAPI，可改用 /init --openapi openapi.yaml
 # 在 /init 打开的审核界面确认待确认画像，再继续后续命令
-/reqs --module M
-/review clauses --module M
-/plan --module M
-/review cases --module M
-/run --module M
+/reqs 登录
+/review clauses 登录
+/plan 登录
+/review cases 登录
+/run 登录
 ```
 
-`--module` 可使用汉字（如 `/reqs --module 登录`），允许汉字、英文字母、数字和下划线，UTF-8 编码后最长 200 字节；输入按 NFC 规范化后用于 `.crosscheck/requirements/`、`.crosscheck/cases/` 的文件名和条款/用例 ID 前缀。`/reqs`、`/plan` 不接受连字符（`-`），`/review`、`/run` 保留可含连字符的历史选择语义；整条流程需使用同一模块名。
+模块名允许汉字、英文字母、数字和下划线，UTF-8 编码后最长 200 字节；输入按 NFC 规范化后用于 `.crosscheck/requirements/`、`.crosscheck/cases/` 的文件名和条款/用例 ID 前缀。`/plan` 的模块名不能含连字符（`-`），`/review`、`/run` 选择历史模块时允许名称内部含连字符；整条流程需使用同一模块名。
+
+`/reqs` 的“登录”是主题筛选，最终模块名由模型决定；后续命令里的“登录”必须是实际模块名。`/plan`、`/run` 不带模块或写 `全部` 表示全部模块。`--module` 已移除。`run --resume` 会把紧随其后的参数当作 runId，模块名应写在 `--resume` 之前，例如 `crosscheck run M --resume`。
 
 `/init` 扫描项目并生成 `.crosscheck/notes.md`，以 `auto` 自动确认，再生成 `.crosscheck/system/` 中缺少有效确认的画像。对未确认的 `api-catalog` 和 `pages`，逐条核验来源：至少有一条通过且没有来源读取故障时，才剔除未通过项、输出剔除信息并对整份画像自动确认。没有通过项（包括原本为空）、来源读取故障，或画像引用了未被扫描登记的显式 `--openapi` 文件时，保留该画像原稿并提示人工审核；若是读取故障，也可排查后重试。显式指定 OpenAPI 不会改变扫描忽略规则。来源匹配只证明指定行包含摘录，不证明画像的语义正确。`environments`、`auth`、`data-model`、`fixtures`、`guardrails` 始终由人确认。`/review profile` 和 `/status` 显示有效已确认画像的确认人；`auto` 为自动确认保留，历史同名记录不迁移，无法与自动确认区分。
 
@@ -279,9 +281,9 @@ node packages/cli/dist/manual-approve.js E:/my-test-project 审核人 我已逐�
 ```powershell
 # 只有使用 apiUser 时需要；完整值由测试环境决定
 $env:TEST_API_TOKEN = 'Bearer <用户本地提供>'
-pnpm crosscheck run --project E:/my-test-project --environment local --module M --case M-TC-1
+pnpm crosscheck run --project E:/my-test-project --environment local M --case M-TC-1
 # 多次 module/case 各自取集合，两类筛选取交集；未知或空选择不是通过
-pnpm crosscheck run --project E:/my-test-project --module M --case M-TC-1 --resume
+pnpm crosscheck run --project E:/my-test-project M --case M-TC-1 --resume
 pnpm crosscheck run --project E:/my-test-project --resume <runId>
 ```
 
