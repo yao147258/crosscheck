@@ -61,8 +61,8 @@ describe('dispatcher 的 init.ask 接线', () => {
 });
 
 type FailureFn = (info: { title: string; reason: string; detail: string; allowSkip: boolean }) => Promise<'retry' | 'skip' | 'abort'>;
-// 注入给命令的 failurePrompt：调用方只提供 title/reason/detail，allowSkip 由 dispatcher 按命令补充。
-type InjectedFailureFn = (info: { title: string; reason: string; detail: string }) => Promise<'retry' | 'skip' | 'abort'>;
+// 注入给命令的 failurePrompt：调用方可显式请求 allowSkip，未提供时由 dispatcher 按命令补充。
+type InjectedFailureFn = (info: { title: string; reason: string; detail: string; allowSkip?: boolean }) => Promise<'retry' | 'skip' | 'abort'>;
 
 function lastInjectedFailure(): InjectedFailureFn | undefined {
   const options = cliMainSpy.mock.calls.at(-1)?.[1] as { dependencies?: { failurePrompt?: InjectedFailureFn } } | undefined;
@@ -95,6 +95,16 @@ describe('dispatcher 的 failurePrompt 接线', () => {
     await dispatch(['reqs'], signal());
     await expect(lastInjectedFailure()!({ title: '条款提炼（模块 M）', reason: 'budget', detail: '步数预算耗尽' })).resolves.toBe('retry');
     expect(handler).toHaveBeenLastCalledWith({ title: '条款提炼（模块 M）', reason: 'budget', detail: '步数预算耗尽', allowSkip: false });
+  });
+
+  it('命令显式请求 allowSkip 时转发 true（plan 全部模块）', async () => {
+    const handler = vi.fn(async (): Promise<'skip'> => 'skip');
+    const failureSlot: { current: FailureFn | undefined } = { current: handler };
+    const dispatch = createDispatcher({}, undefined, undefined, undefined, undefined, failureSlot);
+    await dispatch(['plan'], signal());
+    const failure = lastInjectedFailure();
+    await expect(failure!({ title: '用例规划（模块 M）', reason: 'model-error', detail: '上游过载', allowSkip: true })).resolves.toBe('skip');
+    expect(handler).toHaveBeenCalledExactlyOnceWith({ title: '用例规划（模块 M）', reason: 'model-error', detail: '上游过载', allowSkip: true });
   });
 
   it('failureSlot 未登记时不注入 failurePrompt，命令按既往行为失败退出', async () => {

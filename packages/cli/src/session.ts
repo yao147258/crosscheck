@@ -287,11 +287,13 @@ export function createDispatcher(deps: CommandDependencies, session?: SessionSta
     // init 与 profile 都经 profileCommand 合成 environments，都要把询问接到会话槽位；
     // deferReview 仅 initCommand 消费，profile 分支带上是冗余而非错误。
     // 模型阶段失败询问接到 failure 槽位；仅 init/profile/reqs/plan 接入，run 保持无人值守不询问。
-    // profile 是多步骤合成可跳过失败步骤，其余单任务无跳过语义。槽位未登记（无宿主组件）时不注入，命令按既往行为失败退出。
+    // profile 是多步骤合成可跳过失败步骤，其余单任务默认无跳过语义；命令可显式传 allowSkip 覆盖该默认。
+    // 槽位未登记（无宿主组件）时不注入，命令按既往行为失败退出。
     const asksFailure = tokens[0] === 'init' || tokens[0] === 'profile' || tokens[0] === 'reqs' || tokens[0] === 'plan';
     const failureHandler = asksFailure && failure ? failure.current : undefined;
     const withFailure = failureHandler
-      ? { ...deps, failurePrompt: (info: { title: string; reason: string; detail: string }) => failureHandler({ ...info, allowSkip: tokens[0] === 'profile' }) }
+      ? { ...deps, failurePrompt: (info: { title: string; reason: string; detail: string; allowSkip?: boolean }) =>
+          failureHandler({ ...info, allowSkip: info.allowSkip ?? tokens[0] === 'profile' }) }
       : deps;
     const commandDeps = tokens[0] === 'init' || tokens[0] === 'profile'
       ? { ...withFailure, init: { ...deps.init, deferReview: (only: ProfileFile[]) => { pending = only; },
