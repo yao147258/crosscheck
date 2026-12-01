@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { afterEach, expect, it } from 'vitest';
 import { ArtifactStore, CaseResultSchema, contentHash, type EvidenceRecord } from '@crosscheck/core';
 import { RunStore } from '@crosscheck/runner';
-import { generateReport, loadRunDisplay, renderJunit } from '../src/index';
+import { generateReport, loadReportData, loadRunDisplay, loadRunSummary, renderJunit } from '../src/index';
 import { RunResultSchema } from '@crosscheck/core';
 
 const roots: string[] = [];
@@ -91,4 +91,12 @@ it('只读装载历史展示快照，不读取证据字节，摘要不匹配时�
   saved.display.clauses[0].text = 'tampered';
   await artifacts.writeJson(`${base}/input.json`, saved);
   await expect(loadRunDisplay(artifacts, await RunStore.load(artifacts, run.manifest.runId))).rejects.toThrow(/摘要不匹配/);
+});
+it('摘要装载不读取证据字节，证据损坏仍可取结果', async () => {
+  const { artifacts, run, record } = await fixture('PASS');
+  await artifacts.writeBytes(record.path, Buffer.from('tampered'));
+  const summary = await loadRunSummary(artifacts, await RunStore.load(artifacts, run.manifest.runId));
+  expect(summary.result.status).toBe('PASS');
+  expect(summary.display.cases[0]!.id).toBe('M-TC-1');
+  await expect(loadReportData(artifacts, await RunStore.load(artifacts, run.manifest.runId))).rejects.toThrow(/证据文件缺失或摘要不匹配/);
 });

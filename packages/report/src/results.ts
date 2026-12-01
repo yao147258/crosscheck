@@ -17,17 +17,29 @@ export async function loadRunDisplay(artifacts: ArtifactStore, run: RunStore): P
   return DisplaySchema.parse(saved.display);
 }
 
-export async function loadReportData(artifacts: ArtifactStore, run: RunStore): Promise<ReportData> {
+export interface RunSummary { result: RunResult; display: RunDisplay }
+
+/** 装载运行摘要与历史展示快照；校验摘要/指纹/展示一致性，不读取任何证据字节。 */
+export async function loadRunSummary(artifacts: ArtifactStore, run: RunStore): Promise<RunSummary> {
   const root = `runs/${run.manifest.runId}`;
   const display = await loadRunDisplay(artifacts, run);
-  const result = await run.readSummary();
+  // 摘要装载只校验提交点结构与引用；证据字节由 loadReportData 的证据装载步骤读取。
+  const result = await run.readSummary({ verifyEvidenceBytes: false });
   const previous = await artifacts.readJson(`${root}/results.json`, RunResultSchema);
   if (previous && contentHash(previous) !== contentHash(result)) throw new ArtifactError('保存的运行汇总与提交点不一致');
   if (display.cases.length !== result.cases.length || new Set(display.cases.map(tc => tc.id)).size !== display.cases.length || result.cases.some(c => !display.cases.some(tc => tc.id === c.caseId))) throw new ArtifactError('历史展示用例与选中结果不一致');
-  const evidence = new Map<string, ReportEvidence[]>();
   for (const c of result.cases) {
     const tc = display.cases.find(tc => tc.id === c.caseId)!;
     if (tc.covers.some(id => !display.clauses.some(clause => clause.id === id)) || c.expectations.some(e => !tc.expectations.some(expected => expected.id === e.expectationId)) || c.complete && c.expectations.length !== tc.expectations.length) throw new ArtifactError('历史条款、预期与结果不一致');
+  }
+  return { result, display };
+}
+
+export async function loadReportData(artifacts: ArtifactStore, run: RunStore): Promise<ReportData> {
+  const root = `runs/${run.manifest.runId}`;
+  const { result, display } = await loadRunSummary(artifacts, run);
+  const evidence = new Map<string, ReportEvidence[]>();
+  for (const c of result.cases) {
     const records = await artifacts.readJson(`${root}/cases/${c.caseId}/attempts/${c.attempt}/evidence/index.json`, EvidenceRecordSchema.array());
     if (!records) throw new ArtifactError('证据索引缺失');
     const items: ReportEvidence[] = [];
