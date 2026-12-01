@@ -2,19 +2,18 @@ import { BudgetTracker } from '@crosscheck/core';
 import type { AgentCheckpointEvent } from '@crosscheck/agent';
 import { describe, expect, it } from 'vitest';
 import { scriptedModel, type ScriptStep } from '../../agent/src/testing/scripted-model';
-import { BASE_SYSTEM, KNOWN_SYSTEM, extractRequirements } from '../src/index';
+import { BASE_SYSTEM, EXISTING_SYSTEM, extractRequirements } from '../src/index';
 
-// finish 输入需通过 clausesForDocuments('M', documents) 校验：
+// finish 输入需通过 modulesForDocuments(documents) 校验：
 // 摘录必须从指定行内开始并与原文一致，status 以 ClauseSchema 为准（active/unclear/removed）。
 const clauseOutput: ScriptStep[] = [{
   toolCalls: [{
     name: 'finish',
-    input: [{ id: 'M-AC-1', text: '支持登录', source: { file: '需求.md', line: 2, excerpt: '支持登录' }, status: 'active' }],
+    input: { modules: [{ module: 'M', clauses: [{ id: 'M-AC-1', text: '支持登录', source: { file: '需求.md', line: 2, excerpt: '支持登录' }, status: 'active' }] }] },
   }],
 }];
 
 const options = (model: ReturnType<typeof scriptedModel>, over: Record<string, unknown> = {}) => ({
-  module: 'M',
   documents: [{ file: '需求.md', text: '# 需求\n支持登录' }],
   models: [{ ref: 'mock:m', model }],
   budget: new BudgetTracker({ steps: 10, tokens: 100_000, minutes: 5 }),
@@ -25,7 +24,7 @@ const options = (model: ReturnType<typeof scriptedModel>, over: Record<string, u
 describe('extractRequirements 检查点透传', () => {
   it('system 常量可导出；blocked 保存、resumeMessages 替换首条消息', async () => {
     expect(BASE_SYSTEM).toContain('条款草稿');
-    expect(KNOWN_SYSTEM).toContain('known');
+    expect(EXISTING_SYSTEM).toContain('existingModules');
     const saved: unknown[] = [];
     const failing = scriptedModel([{ error: new Error('断网') }]);
     expect((await extractRequirements(options(failing, {
