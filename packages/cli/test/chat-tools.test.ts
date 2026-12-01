@@ -1,0 +1,71 @@
+import { afterEach, expect, it } from 'vitest';
+import type { ProjectStatus } from '@crosscheck/tui';
+import { clause, cleanupProjects, createProject, testCase } from '../../tui/test/fixture';
+import {
+  CHAT_TOOL_LIMITS, createChatTools, deriveNextSteps, loadCasesOverview, loadProjectStatus, loadRequirementsOverview, truncateText,
+} from '../src/chat-tools';
+
+afterEach(async () => { await cleanupProjects(); });
+
+const emptyCount = { total: 0, pending: 0, issues: [] };
+function statusOf(overrides: Partial<ProjectStatus>): ProjectStatus {
+  return {
+    stage: 'profile',
+    profile: { total: 7, pending: 0, issues: [] },
+    approvedProfiles: [],
+    clauses: emptyCount,
+    cases: emptyCount,
+    latestRun: { state: 'missing' },
+    ...overrides,
+  };
+}
+
+it('project_status 汇总待审核数并把画像待审作为下一步', async () => {
+  const { artifacts, session } = await createProject();
+  await artifacts.saveClauses('M', [clause(1), clause(2)]);
+  const status = await loadProjectStatus({ artifacts, approvals: session.approvals });
+  expect(status.profile).toMatchObject({ total: 7, pending: 7 });
+  expect(status.clauses).toMatchObject({ total: 2, pending: 2 });
+  expect(status.nextSteps).toEqual(['/review profile']);
+});
+
+it('下一步命令按工作流依次推导', () => {
+  expect(deriveNextSteps(statusOf({}))).toEqual(['/reqs']);
+  expect(deriveNextSteps(statusOf({ profile: { total: 7, pending: 7, issues: [] } }))).toEqual(['/review profile']);
+  expect(deriveNextSteps(statusOf({ profile: { total: 7, pending: 0, issues: [] } }))).toEqual(['/reqs']);
+  expect(deriveNextSteps(statusOf({ profile: { total: 7, pending: 0, issues: [] }, clauses: { total: 2, pending: 2, issues: [] } }))).toEqual(['/review clauses']);
+  expect(deriveNextSteps(statusOf({ profile: { total: 7, pending: 0, issues: [] }, clauses: { total: 2, pending: 0, issues: [] } }))).toEqual(['/plan']);
+  expect(deriveNextSteps(statusOf({ profile: { total: 7, pending: 0, issues: [] }, clauses: { total: 2, pending: 0, issues: [] }, cases: { total: 3, pending: 0, issues: [] }, latestRun: { state: 'ready', runId: 'r', start: '2026-12-01T00:00:00.000Z', status: 'completed', resultStatus: 'FAIL', counts: { PASS: 0, FAIL: 1, DISPUTED: 0, UNCLEAR: 0, BLOCKED: 0 }, pendingDispositions: 1 } }))).toEqual(['/review results']);
+  expect(deriveNextSteps(statusOf({ profile: { total: 7, pending: 0, issues: [] }, clauses: { total: 2, pending: 0, issues: [] }, cases: { total: 3, pending: 0, issues: [] }, latestRun: { state: 'ready', runId: 'r', start: '2026-12-01T00:00:00.000Z', status: 'completed', resultStatus: 'PASS', counts: { PASS: 1, FAIL: 0, DISPUTED: 0, UNCLEAR: 0, BLOCKED: 0 }, pendingDispositions: 0 } }))).toEqual(['/report', '/run']);
+});
+
+it('条款与用例清单包含确认状态，过长文本截断', async () => {
+  const { artifacts, session } = await createProject({ profile: false });
+  await artifacts.saveClauses('M', [clause(1, { text: '长'.repeat(500) })]);
+  await artifacts.saveCases('M', [testCase(1, ['M-AC-1'])]);
+  const context = { artifacts, approvals: session.approvals };
+  const requirements = await loadRequirementsOverview(context);
+  expect(requirements.available).toBe(true);
+  if (!requirements.available) throw new Error('不应不可用');
+  expect(requirements.total).toBe(1);
+  expect(requirements.clauses[0]!.text.endsWith('（已截断）')).toBe(true);
+  const cases = await loadCasesOverview(context);
+  expect(cases.available).toBe(true);
+  if (!cases.available) throw new Error('不应不可用');
+  expect(cases.cases[0]).toMatchObject({ id: 'M-TC-1', module: 'M', covers: ['M-AC-1'], expectations: 1 });
+});
+
+it('非法模块名返回不可用原因而不是抛出', async () => {
+  const { artifacts, session } = await createProject({ profile: false });
+  const result = await loadRequirementsOverview({ artifacts, approvals: session.approvals }, '../etc');
+  expect(result).toEqual({ available: false, reason: expect.stringContaining('模块名不合法') });
+});
+
+it('创建三个基础只读工具，全部属于 project 类别', async () => {
+  const { artifacts, session } = await createProject({ profile: false });
+  const tools = createChatTools({ artifacts, approvals: session.approvals });
+  expect(tools.map((tool) => tool.name)).toEqual(['project_status', 'list_requirements', 'list_cases']);
+  expect(tools.every((tool) => tool.category === 'project')).toBe(true);
+  expect(CHAT_TOOL_LIMITS.listRows).toBe(300);
+  expect(truncateText('abcdef', 3)).toBe('abc…（已截断）');
+});
