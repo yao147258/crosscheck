@@ -43,10 +43,10 @@ export function tokenizeCommand(text: string): string[] {
 export const sessionSlashCommands = [
   { name: 'init', description: '扫描项目，自动确认笔记并生成画像，仅把需人工确认的画像交给审核' },
   { name: 'profile', description: '单独重新生成画像草稿（需已确认笔记）' },
-  { name: 'reqs', description: '提取需求条款草稿' },
-  { name: 'plan', description: '生成用例草稿' },
+  { name: 'reqs', description: '按主题提取需求条款草稿；不带参数或“全部”自动划分模块' },
+  { name: 'plan', description: '生成用例草稿；不带模块或“全部”处理全部模块' },
   { name: 'review', description: '交互审核笔记、画像、条款、用例与结果' },
-  { name: 'run', description: '执行已确认用例' },
+  { name: 'run', description: '执行已确认用例；可指定一个或多个模块' },
   { name: 'report', description: '离线重建运行报告' },
   { name: 'impact', description: '只读分析当前磁盘相对 Git 基线的影响' },
   { name: 'btw', description: '旁支提问：基于当前对话回答且不进入历史，执行中也可用' },
