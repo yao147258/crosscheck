@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { afterEach, expect, it } from 'vitest';
 import { ArtifactStore, CaseResultSchema, contentHash, type EvidenceRecord } from '@crosscheck/core';
 import { RunStore } from '@crosscheck/runner';
-import { generateReport, renderJunit } from '../src/index';
+import { generateReport, loadRunDisplay, renderJunit } from '../src/index';
 import { RunResultSchema } from '@crosscheck/core';
 
 const roots: string[] = [];
@@ -80,4 +80,15 @@ it.each(['bytes', 'path', 'snapshot', 'result', 'summary', 'reference'])('拒绝
   if (kind === 'reference') { const file = `${base}/cases/M-TC-1/attempts/1/result.json`; const saved = JSON.parse((await artifacts.readBytes(file))!.toString()); saved.expectations[0].executor.evidenceIds = ['e-missing']; await artifacts.writeJson(file, saved); }
   await expect(generateReport(artifacts, run.manifest.runId)).rejects.toThrow();
   expect(await artifacts.readBytes(`${base}/report/index.html`)).toBeUndefined();
+});
+it('只读装载历史展示快照，不读取证据字节，摘要不匹配时拒绝', async () => {
+  const { artifacts, run } = await fixture('PASS');
+  const display = await loadRunDisplay(artifacts, await RunStore.load(artifacts, run.manifest.runId));
+  expect(display.cases.map((item) => item.id)).toEqual(['M-TC-1']);
+  expect(display.clauses[0]!.id).toBe('M-AC-1');
+  const base = `runs/${run.manifest.runId}`;
+  const saved = JSON.parse((await artifacts.readBytes(`${base}/input.json`))!.toString());
+  saved.display.clauses[0].text = 'tampered';
+  await artifacts.writeJson(`${base}/input.json`, saved);
+  await expect(loadRunDisplay(artifacts, await RunStore.load(artifacts, run.manifest.runId))).rejects.toThrow(/摘要不匹配/);
 });

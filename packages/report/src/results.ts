@@ -5,13 +5,21 @@ import { RunStore } from '@crosscheck/runner';
 // 展示投影不是可执行输入，只解析报告必需的历史字段，不读取当前项目画像。
 const SnapshotSchema = z.strictObject({ version: z.literal(1), policy: z.literal('plan2-task9-http-db-v1'), sourceFingerprint: DigestSchema, fingerprint: DigestSchema, displayDigest: DigestSchema, display: z.unknown() });
 const DisplaySchema = z.object({ clauses: ModuleClausesSchema, cases: ModuleCasesSchema });
+export type RunDisplay = z.infer<typeof DisplaySchema>;
 export interface ReportEvidence { record: EvidenceRecord; bytes: Buffer }
-export interface ReportData { result: RunResult; display: z.infer<typeof DisplaySchema>; evidence: Map<string, ReportEvidence[]> }
-export async function loadReportData(artifacts: ArtifactStore, run: RunStore): Promise<ReportData> {
+export interface ReportData { result: RunResult; display: RunDisplay; evidence: Map<string, ReportEvidence[]> }
+
+/** 只读取历史展示快照，不加载任何证据字节；供聊天只读查询与报告共用。 */
+export async function loadRunDisplay(artifacts: ArtifactStore, run: RunStore): Promise<RunDisplay> {
   const root = `runs/${run.manifest.runId}`;
   const saved = await artifacts.readJson(`${root}/input.json`, SnapshotSchema);
   if (!saved || saved.fingerprint !== run.manifest.fingerprint || contentHash(saved.display) !== saved.displayDigest) throw new ArtifactError('历史展示快照缺失或摘要不匹配');
-  const display = DisplaySchema.parse(saved.display);
+  return DisplaySchema.parse(saved.display);
+}
+
+export async function loadReportData(artifacts: ArtifactStore, run: RunStore): Promise<ReportData> {
+  const root = `runs/${run.manifest.runId}`;
+  const display = await loadRunDisplay(artifacts, run);
   const result = await run.readSummary();
   const previous = await artifacts.readJson(`${root}/results.json`, RunResultSchema);
   if (previous && contentHash(previous) !== contentHash(result)) throw new ArtifactError('保存的运行汇总与提交点不一致');
