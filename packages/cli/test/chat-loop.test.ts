@@ -5,7 +5,7 @@ import { createUsageObservationScope, withProgress, type ModelCandidate, type To
 import { z } from 'zod';
 import { scriptedModel } from '../../agent/src/testing/scripted-model';
 import {
-  CHAT_MAX_STEPS, CHAT_STEPS_EXHAUSTED, CHAT_TOOL_OUTPUT_EXHAUSTED, CHAT_TOOL_OUTPUT_TOKEN_LIMIT, redactStrings, runChatLoop, type ChatLoopOptions,
+  CHAT_MAX_STEPS, CHAT_STEPS_EXHAUSTED, CHAT_TOOL_OUTPUT_TOKEN_LIMIT, CHAT_TOOL_RESULT_MAX_CHARS, redactStrings, runChatLoop, type ChatLoopOptions,
 } from '../src/chat-loop';
 
 const candidate = (model: ReturnType<typeof scriptedModel>): ModelCandidate => ({ ref: 'mock:planner', model, contextWindow: 128_000 });
@@ -21,6 +21,14 @@ function options(model: ReturnType<typeof scriptedModel>, tools: ChatLoopOptions
 }
 
 const demoTool = defineTool({ name: 'demo_query', category: 'project', description: '演示查询', input: z.object({ value: z.number() }), execute: async (input) => ({ doubled: input.value * 2 }) });
+
+/** 取下一次请求中第一条工具结果的 json 输出值。 */
+function firstToolOutput(prompt: unknown): unknown {
+  const messages = prompt as Array<{ role: string; content: unknown }>;
+  const toolMessage = messages.find((item) => item.role === 'tool');
+  const parts = toolMessage!.content as Array<{ type: string; output: { type: string; value: unknown } }>;
+  return parts.find((part) => part.type === 'tool-result')!.output.value;
+}
 
 it('先执行工具再返回文本，工具事件按 start/end 上报', async () => {
   const model = scriptedModel([{ toolCalls: [{ name: 'demo_query', input: { value: 21 } }] }, { text: '最终回答' }]);
@@ -62,6 +70,27 @@ it('工具结果逐字段脱敏后才发给模型', async () => {
   const prompt = JSON.stringify(model.doGenerateCalls[1]!.prompt);
   expect(prompt).not.toContain('secret-value');
   expect(prompt).toContain('[已脱敏]');
+});
+
+it('工具异常信息脱敏后才发给模型', async () => {
+  const failing = defineTool({ name: 'demo_query', category: 'project', description: '带密失败', input: z.object({}), execute: async () => { throw new Error('连接失败：secret-value'); } });
+  const model = scriptedModel([{ toolCalls: [{ name: 'demo_query', input: {} }] }, { text: '已脱敏' }]);
+  await runChatLoop(options(model, [failing], { redactToolOutput: (value) => redactStrings(value, (text) => text.replaceAll('secret-value', '[已脱敏]')) }));
+  const prompt = JSON.stringify(model.doGenerateCalls[1]!.prompt);
+  expect(prompt).not.toContain('secret-value');
+  expect(prompt).toContain('[已脱敏]');
+});
+
+it('超长工具结果按 12,000 字符上限截断且保持脱敏', async () => {
+  const big = `secret-value${'长'.repeat(CHAT_TOOL_RESULT_MAX_CHARS + 500)}`;
+  const huge = defineTool({ name: 'demo_query', category: 'project', description: '大结果', input: z.object({}), execute: async () => ({ note: big }) });
+  const model = scriptedModel([{ toolCalls: [{ name: 'demo_query', input: {} }] }, { text: '已完成' }]);
+  await runChatLoop(options(model, [huge], { redactToolOutput: (value) => redactStrings(value, (text) => text.replaceAll('secret-value', '[已脱敏]')) }));
+  const serialized = JSON.stringify(firstToolOutput(model.doGenerateCalls[1]!.prompt));
+  expect(serialized.length).toBeLessThanOrEqual(CHAT_TOOL_RESULT_MAX_CHARS);
+  expect(serialized).not.toContain('secret-value');
+  expect(serialized).toContain('[已脱敏]');
+  expect(serialized).toContain('truncated');
 });
 
 it('达到 60 步上限时返回固定提示且不再调用模型', async () => {

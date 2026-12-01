@@ -48,11 +48,20 @@ function toJsonValue(value: unknown): JSONValue {
   return value === undefined ? null : JSON.parse(JSON.stringify(value));
 }
 
-/** 单条结果超长时转为带截断提示的文本，避免破坏 JSON 结构。 */
+/** 单条结果超长时转为带截断提示的文本，避免破坏 JSON 结构；保证包装后序列化长度也不超过上限。 */
 function capResult(value: JSONValue): JSONValue {
   const text = JSON.stringify(value);
-  if (text === undefined || text.length <= CHAT_TOOL_RESULT_MAX_CHARS) return value;
-  return { truncated: true, note: `工具结果超过 ${CHAT_TOOL_RESULT_MAX_CHARS} 字符，仅显示截断内容`, text: text.slice(0, CHAT_TOOL_RESULT_MAX_CHARS) };
+  if (text.length <= CHAT_TOOL_RESULT_MAX_CHARS) return value;
+  const note = `工具结果超过 ${CHAT_TOOL_RESULT_MAX_CHARS} 字符，仅显示截断内容`;
+  const wrap = (length: number): JSONValue => ({ truncated: true, note, text: text.slice(0, length) });
+  // 截断片段嵌入 JSON 时引号等字符会被转义，元数据也占长度；按实际序列化长度循环收缩。
+  let length = CHAT_TOOL_RESULT_MAX_CHARS;
+  let serialized = JSON.stringify(wrap(length));
+  while (length > 0 && serialized.length > CHAT_TOOL_RESULT_MAX_CHARS) {
+    length = Math.max(0, Math.floor((length * CHAT_TOOL_RESULT_MAX_CHARS) / serialized.length) - 8);
+    serialized = JSON.stringify(wrap(length));
+  }
+  return wrap(length);
 }
 
 export function redactStrings(value: unknown, redact: (text: string) => string): unknown {
@@ -92,6 +101,8 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<string> {
         throw error;
       }
     }, { ...options.resilience, signal: options.signal });
+    // 每次模型调用后同样检查中止，避免中止后继续消费响应。
+    options.signal.throwIfAborted();
     options.budget.recordStep();
     options.budget.recordTokens((response.value.usage.inputTokens ?? 0) + (response.value.usage.outputTokens ?? 0));
     messages.push(...response.value.responseMessages.filter((message) => message.role !== 'tool'));
@@ -100,7 +111,11 @@ export async function runChatLoop(options: ChatLoopOptions): Promise<string> {
     const results: ToolResultPart[] = [];
     for (const call of calls) {
       options.signal.throwIfAborted();
-      const fail = (text: string) => results.push({ type: 'tool-result', toolCallId: call.toolCallId, toolName: call.toolName, output: { type: 'error-text', value: text } });
+      // 错误文本同样是工具结果，发给模型前必须逐字段脱敏。
+      const fail = (text: string) => {
+        const value = options.redactToolOutput(text);
+        results.push({ type: 'tool-result', toolCallId: call.toolCallId, toolName: call.toolName, output: { type: 'error-text', value: typeof value === 'string' ? value : String(value) } });
+      };
       const item = toolMap.get(call.toolName);
       if (!item) { fail(`未定义的查询工具：${call.toolName}`); continue; }
       const parsed = await item.input.safeParseAsync(call.input);
