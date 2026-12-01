@@ -31,8 +31,9 @@ it('旁支提问携带主对话、旁支历史与本轮问题，快照只附着�
     { userConfigHome: path.join(root, 'user'), usageContext: { sessionId, warn: () => {} }, modelOptions: { env: {}, factories: { openai: () => model } } }, new AbortController().signal);
   expect(reply).toEqual({ question: '旁支问题二', answer: '旁支回答' });
   const prompt = model.doGenerateCalls[0]!.prompt;
-  // 固定系统指令保持只读助手语义；旁支问答不获得工具。
+  // 固定系统指令保持只读助手语义；旁支问答与普通聊天共享同一组只读工具。
   expect(prompt[0]).toMatchObject({ role: 'system', content: FIXED_CHAT_SYSTEM });
+  expect((model.doGenerateCalls[0]!.tools ?? []).map((item) => item.name)).toHaveLength(7);
   const text = JSON.stringify(prompt);
   for (const expected of ['主问题', '主回答', '旁支问题一', '旁支回答一', '旁支问题二', 'profilePending']) expect(text).toContain(expected);
   const events = await usageEvents(root);

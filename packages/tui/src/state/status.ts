@@ -1,5 +1,5 @@
 import { DispositionsFileSchema, type ExpectationStatus, type ProfileFile, type RunManifest } from '@crosscheck/core';
-import { loadReportData } from '@crosscheck/report';
+import { loadRunSummary } from '@crosscheck/report';
 import { RunStore } from '@crosscheck/runner';
 import type { ReadonlyReviewContext } from '../io/session';
 import { loadCaseOverview } from './cases';
@@ -66,7 +66,7 @@ async function loadLatestRun(session: ReadonlyReviewContext): Promise<LatestRunS
     if (manifest.status !== 'completed') return { state: 'incomplete', runId, start: manifest.start, status: manifest.status, error: '运行尚未完成' };
     if (!await session.artifacts.readBytes(`runs/${runId}/results.json`)) return { state: 'missing', runId, start: manifest.start, status: manifest.status, error: '运行汇总缺失' };
     // 不获取运行锁：锁本身会写盘。并发修改时校验失败即报告，不能伪造一致快照。
-    const data = await loadReportData(session.artifacts, run);
+    const data = await loadRunSummary(session.artifacts, run);
     const dispositions = await session.artifacts.readJson(`runs/${runId}/dispositions.json`, DispositionsFileSchema);
     if (dispositions && dispositions.runId !== runId) throw new Error('裁决文件运行归属不一致');
     const counts: Record<ExpectationStatus, number> = { PASS: 0, FAIL: 0, DISPUTED: 0, UNCLEAR: 0, BLOCKED: 0 };

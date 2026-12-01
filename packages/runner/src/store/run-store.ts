@@ -67,9 +67,9 @@ export class RunStore {
     } catch (error) { throw new ArtifactError('轨迹内容不合法', { cause: error }); }
   }
   async listCaseResults(): Promise<CaseResult[]> {
-    return (await this.committedResults()).filter(result => result.complete);
+    return (await this.committedResults(true)).filter(result => result.complete);
   }
-  private async committedResults(): Promise<CaseResult[]> {
+  private async committedResults(verifyEvidenceBytes = true): Promise<CaseResult[]> {
     const results: CaseResult[] = [];
     for (const caseId of this.manifest.selectedCaseIds) {
       const names = (await this.artifacts.list(this.caseRoot(caseId))).filter(n => /^[1-9]\d*$/.test(n)).map(Number).sort((a, b) => b - a);
@@ -81,7 +81,7 @@ export class RunStore {
         const trace = await this.readTrace(prefix);
         const evidence = await this.artifacts.readJson(`${prefix}/evidence/index.json`, EvidenceRecordSchema.array());
         if (!trace || !evidence) throw new ArtifactError('提交点缺少轨迹或证据索引');
-        await validateCheckpoint(this.artifacts, result, trace, evidence, prefix);
+        await validateCheckpoint(this.artifacts, result, trace, evidence, prefix, { verifyEvidenceBytes });
         results.push(result);
         break;
       }
@@ -102,9 +102,9 @@ export class RunStore {
     if (`sha256:${createHash('sha256').update(bytes).digest('hex')}` !== record.digest) throw new ArtifactError('证据摘要不匹配');
     return bytes;
   }
-  /** 只读校验提交点并汇总，供离线报告在发布前核验历史数据。 */
-  async readSummary(): Promise<RunResult> {
-    const cases = await this.committedResults();
+  /** 只读校验提交点并汇总，供离线报告在发布前核验历史数据；摘要装载可跳过证据字节校验。 */
+  async readSummary(options: { verifyEvidenceBytes?: boolean } = {}): Promise<RunResult> {
+    const cases = await this.committedResults(options.verifyEvidenceBytes !== false);
     const known = cases.every(c => c.usage.pricingKnown);
     const parsed = RunResultSchema.safeParse({ version: 1, manifest: this.manifest, cases, status: worstStatus(cases.map(c => c.status)),
       usage: { inputTokens: cases.reduce((n, c) => n + c.usage.inputTokens, 0), outputTokens: cases.reduce((n, c) => n + c.usage.outputTokens, 0), pricingKnown: known, cost: known ? cases.reduce((n, c) => n + (c.usage.cost ?? 0), 0) : null },
