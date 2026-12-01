@@ -12,7 +12,7 @@ crosscheck --help
 
 ## 用法
 
-无参数运行 `crosscheck` 在 stdin、stdout 均为 TTY 时进入交互会话。使用 `/init`、`/profile`、`/reqs`、`/plan`、`/review`、`/run`、`/report`、`/impact`、`/btw`、`/status`、`/usage`、`/help`、`/clear` 和 `/exit`；参数与独立命令相同，含空格的路径使用引号，例如 `/review --project "my project"`。`/btw <问题>` 为旁支提问：基于当前对话回答一次，问答不进入主上下文与会话存档、不生成标题，`/resume` 后不出现；执行中也可提交，且不中断主操作，Ctrl+C 优先取消旁支提问。`/review` 默认审核启动项目，显式 `--project` 可以覆盖；审核每次重新读取所选项目的确认记录，`q` 或顶层 `Esc` 返回聊天。命令失败显示退出码但不退出会话；Ctrl+C 取消当前操作并等待清理，空闲时使用 `/exit`。
+无参数运行 `crosscheck` 在 stdin、stdout 均为 TTY 时进入交互会话。使用 `/init`、`/profile`、`/reqs`、`/plan`、`/review`、`/run`、`/report`、`/impact`、`/btw`、`/status`、`/usage`、`/help`、`/clear` 和 `/exit`；参数与独立命令相同，含空格的路径使用引号，例如 `/review --project "my project"`。`/btw <问题>` 进入旁支视图：对话区只显示旁支问答，按 Esc 回到主对话，视图内直接输入文本即继续追问（空闲时输入其他斜杠命令先回到主对话再执行）。旁支问答基于当前对话回答一次，不进入主上下文、主对话消息流与会话存档，不生成标题，`/resume` 后不出现；执行中也可提交，主操作不中断，旁支请求进行中按 Esc 不取消请求，Ctrl+C 优先取消旁支提问。`/review` 默认审核启动项目，显式 `--project` 可以覆盖；审核每次重新读取所选项目的确认记录，`q` 或顶层 `Esc` 返回聊天。命令失败显示退出码但不退出会话；Ctrl+C 取消当前操作并等待清理，空闲时使用 `/exit`。
 
 ### 选择和复制对话
 

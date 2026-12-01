@@ -38,7 +38,8 @@ it('空闲时 /btw 调用旁支回调并展示问答，不经过斜杠命令', a
   await waitFor(() => frame(ui).includes('旁支回答'));
   expect(btwReply.mock.calls[0]?.[0]).toBe('旁支问题');
   expect(runSlashCommand).not.toHaveBeenCalled();
-  expect(frame(ui)).toContain('/btw 旁支问题');
+  // 旁支视图只回显问题本身，不再显示 /btw 前缀。
+  expect(frame(ui)).toContain('旁支问题');
 });
 
 it('执行中可编辑输入框并输入 /btw 并发提问，主操作不中断且随后正常完成', async () => {
@@ -53,10 +54,91 @@ it('执行中可编辑输入框并输入 /btw 并发提问，主操作不中断�
   await waitFor(() => frame(ui).includes('> /btw 旁支问题'));
   ui.stdin.write(KEYS.enter);
   await waitFor(() => frame(ui).includes('旁支回答'));
+  // 旁支视图只显示旁支内容，主任务状态以一行提示保留。
   expect(frame(ui)).toContain('执行中');
+  expect(frame(ui)).not.toContain('主问题');
   expect(chatReply).toHaveBeenCalledTimes(1);
   release.resolve();
+  await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  ui.stdin.write(KEYS.escape);
   await waitFor(() => frame(ui).includes('主回答'));
+  expect(frame(ui)).toContain('主问题');
+});
+
+it('旁支视图只显示旁支问答，Esc 返回后恢复主对话', async () => {
+  const btwReply = vi.fn(async () => '旁支回答');
+  const ui = render(<SessionApp options={options({ btwReply })} />);
+  await mounted();
+  ui.stdin.write('主问题'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('主回答'));
+  ui.stdin.write('/btw 旁支问题'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('旁支回答'));
+  expect(frame(ui)).not.toContain('主回答');
+  expect(frame(ui)).toContain('Esc 返回主对话');
+  ui.stdin.write(KEYS.escape);
+  await waitFor(() => frame(ui).includes('主回答'));
+  expect(frame(ui)).not.toContain('旁支回答');
+  expect(frame(ui)).not.toContain('旁支问题');
+});
+
+it('旁支视图内输入普通文本自动作为追问', async () => {
+  const btwReply = vi.fn(async (text: string) => `回答：${text}`);
+  const ui = render(<SessionApp options={options({ btwReply })} />);
+  await mounted();
+  ui.stdin.write('/btw 第一问'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('回答：第一问'));
+  await waitFor(() => !frame(ui).includes('旁支提问进行中'));
+  ui.stdin.write('第二问'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('回答：第二问'));
+  expect(btwReply.mock.calls.map((call) => call[0])).toEqual(['第一问', '第二问']);
+});
+
+it('旁支请求进行中 Esc 只退出视图，请求继续完成后可回看', async () => {
+  const release = deferred<void>();
+  const chatReply = vi.fn(async () => '主回答');
+  let btwSignal: AbortSignal | undefined;
+  const btwReply = vi.fn()
+    .mockImplementationOnce(async (_text: string, signal: AbortSignal) => {
+      btwSignal = signal;
+      await release.promise;
+      return '迟到的旁支回答';
+    })
+    .mockImplementationOnce(async () => '第二轮旁支回答');
+  const ui = render(<SessionApp options={options({ chatReply, btwReply })} />);
+  await mounted();
+  ui.stdin.write('主问题'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('主回答'));
+  ui.stdin.write('/btw 慢问题'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('旁支提问进行中'));
+  expect(frame(ui)).not.toContain('主回答');
+  ui.stdin.write(KEYS.escape);
+  await waitFor(() => frame(ui).includes('主回答'));
+  expect(btwSignal!.aborted).toBe(false);
+  release.resolve();
+  await new Promise<void>((resolve) => setTimeout(resolve, 150));
+  ui.stdin.write('/btw 新问题'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('第二轮旁支回答'));
+  expect(frame(ui)).toContain('迟到的旁支回答');
+  expect(frame(ui)).toContain('慢问题');
+});
+
+it('/clear 退出旁支视图并清空旁支历史', async () => {
+  let round = 0;
+  const btwReply = vi.fn(async () => `旁支回答${++round}`);
+  const runSlashCommand = vi.fn(async (tokens: string[]) => tokens[0] === 'clear'
+    ? { kind: 'clear' as const }
+    : { kind: 'log' as const, code: 0, lines: [] });
+  const ui = render(<SessionApp options={options({ btwReply, runSlashCommand })} />);
+  await mounted();
+  ui.stdin.write('/btw 旧问题'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('旁支回答1'));
+  await waitFor(() => !frame(ui).includes('旁支提问进行中'));
+  ui.stdin.write('/clear'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('已清空对话历史'));
+  expect(frame(ui)).not.toContain('旁支回答1');
+  ui.stdin.write('/btw 新问题'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('旁支回答2'));
+  expect(frame(ui)).not.toContain('旧问题');
 });
 
 it('同一时间只允许一个旁支请求，重复 /btw 被拒绝', async () => {
@@ -129,6 +211,8 @@ it('Ctrl+C 优先取消旁支请求，主操作继续进行', async () => {
   await waitFor(() => frame(ui).includes('旁支提问已取消'));
   expect(btwSignal!.aborted).toBe(true);
   release.resolve();
+  // 旁支视图不显示主对话，Esc 返回后主任务结果才可见。
+  ui.stdin.write(KEYS.escape);
   await waitFor(() => frame(ui).includes('主回答'));
 });
 
@@ -155,6 +239,9 @@ it('旁支问答不写入会话存档，也不进入后续主对话请求', asyn
     await vi.waitFor(async () => { expect((await readdir(directory).catch(() => [])).length).toBeGreaterThan(0); });
     const events = await Promise.all((await readdir(directory)).map(async file => JSON.parse(await readFile(path.join(directory, file), 'utf8'))));
     expect(events).toEqual([expect.objectContaining({ command: 'btw', sessionId: id() })]);
+    // 旁支视图只承载旁支内容，按 Esc 回到主对话后再继续主聊天。
+    ui.stdin.write(KEYS.escape);
+    await waitFor(() => !frame(ui).includes('Esc 返回主对话'));
     ui.stdin.write('主问题'); ui.stdin.write(KEYS.enter);
     await waitFor(() => frame(ui).includes('主回答'));
     // 主对话请求不含旁支问答。

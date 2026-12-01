@@ -142,6 +142,13 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const btwActive = useRef(false);
   const btwRun = useRef<Promise<void> | undefined>(undefined);
   const [btwRunning, setBtwRunning] = useState(false);
+  // 旁支专注视图：进入后只渲染旁支问答流，Esc 返回主对话；主任务在后台继续。
+  // btwViewRef 供按键处理同步读取，避免连续事件落在尚未重渲染的旧视图上。
+  const [btwView, setBtwView] = useState(false);
+  const btwViewRef = useRef(false);
+  const updateBtwView = (value: boolean) => { btwViewRef.current = value; setBtwView(value); };
+  // 旁支展示流独立于主消息：退出视图后主对话不留旁支痕迹，再次 /btw 可回看。
+  const [btwMessages, setBtwMessages] = useState<ChatMessage[]>([]);
   // 输入历史与浏览位置：index 为 null 表示未在历史中编辑（当前输入是草稿）。
   const inputHistory = useRef<string[]>([]);
   const historyIndex = useRef<number | null>(null);
@@ -222,6 +229,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     return () => options.mouseTracking?.(false);
   }, [review, ask, options.mouseTracking]);
   const append = (role: ChatMessage['role'], content: string) => setMessages((items) => [...items, { role, content }]);
+  // 旁支消息只进入旁支视图；退出视图后不在主对话中留下痕迹。
+  const appendBtw = (role: ChatMessage['role'], content: string) => setBtwMessages((items) => [...items, { role, content }]);
   // 记录一条已提交输入；连续重复不重复记录，超出上限淘汰最旧。
   const pushInputHistory = (text: string) => {
     if (!text) return;
@@ -275,15 +284,18 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   // 旁支提问：独立于主操作并发运行；同一时间只允许一个，引用最近旁支问答。
   const runBtw = (question: string): Promise<void> => {
     const reply = options.btwReply;
-    if (!reply) { append('assistant', '当前宿主不支持旁支提问'); return Promise.resolve(); }
-    if (btwActive.current) { append('assistant', BTW_BUSY); return Promise.resolve(); }
+    const tell = btwViewRef.current ? appendBtw : append;
+    if (!reply) { tell('assistant', '当前宿主不支持旁支提问'); return Promise.resolve(); }
+    if (btwActive.current) { tell('assistant', BTW_BUSY); return Promise.resolve(); }
     if (externalAbort.current) return Promise.resolve();
     const controller = new AbortController();
     btwController.current = controller;
     btwActive.current = true;
     setBtwRunning(true);
+    // 每次旁支提问都切到旁支视图，并回到最新内容。
+    updateBtwView(true);
     setScrollUp(0);
-    append('user', `/btw ${question}`);
+    appendBtw('user', question);
     const settleTasks: Array<() => Promise<void>> = [];
     const warnings = new Set<string>();
     const progress: SessionProgress = (line, kind) => {
@@ -293,10 +305,10 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     const completion = (async () => {
       try {
         const answer = await reply(question, controller.signal, progress, settle => settleTasks.push(settle));
-        append('assistant', answer);
+        appendBtw('assistant', answer);
       } catch (error) {
         const cancelled = isSessionCancellation(controller.signal, error);
-        append('assistant', cancelled ? '旁支提问已取消' : `旁支提问失败：${errorMessage(error)}`);
+        appendBtw('assistant', cancelled ? '旁支提问已取消' : `旁支提问失败：${errorMessage(error)}`);
       } finally {
         // 先等待用量收尾（期间告警仍可收集），再释放并发占用，最后刷新页头统计。
         let usageFailed = false;
@@ -305,7 +317,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
           catch { usageFailed = true; }
         }
         if (usageFailed) warnings.add('用量收尾失败，本次统计不完整');
-        for (const warning of warnings) append('assistant', warning);
+        for (const warning of warnings) appendBtw('assistant', warning);
         btwActive.current = false;
         if (btwController.current === controller) btwController.current = undefined;
         setBtwRunning(false);
@@ -327,7 +339,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     // 旁支提问不经过归档与主上下文：空闲时也直接走旁支通道。
     const btwQuestion = parseBtwQuestion(text);
     if (btwQuestion !== undefined) {
-      if (btwQuestion === '') append('assistant', BTW_USAGE);
+      if (btwQuestion === '') (btwViewRef.current ? appendBtw : append)('assistant', BTW_USAGE);
       else await runBtw(btwQuestion);
       return;
     }
@@ -453,6 +465,10 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         if (result.kind === 'clear' || result.kind === 'resume') {
           // 切换会话前先中止在途旁支请求并等其收尾，避免旧会话问答落入新会话的界面与旁支历史。
           await stopBtw();
+          // 旁支视图随会话切换关闭并清空，旧会话问答不落入新会话界面。
+          updateBtwView(false);
+          setBtwMessages([]);
+          setScrollUp(0);
           // 输入历史随会话切换清空，避免在新会话里回填旧会话的输入。
           clearInputHistory();
           // 恢复读取不改变宿主状态；通过取消检查后同步切换 ID、修订、界面消息与宿主上下文。
@@ -602,6 +618,12 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       if (key.escape) { updatePicker(undefined); return; }
       updatePicker(undefined);
     }
+    // 旁支视图：Esc 只退出视图回到主对话，不取消在途旁支请求（取消仍用 Ctrl+C）。
+    if (key.escape && btwViewRef.current) {
+      updateBtwView(false);
+      setScrollUp(0);
+      return;
+    }
     // 翻页在执行中同样可用；↑/↓ 在没有命令候选时切换历史输入。
     if (key.pageUp || key.pageDown) {
       const page = Math.max(1, viewport);
@@ -617,6 +639,32 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       updateHintIndex(0);
       updateInput('');
       if (!text) return;
+      const question = parseBtwQuestion(text);
+      if (btwViewRef.current) {
+        // 旁支视图内普通文本即旁支追问。
+        if (question === undefined && !text.startsWith('/')) {
+          pushInputHistory(text);
+          resetHistoryNavigation();
+          void runBtw(text);
+          return;
+        }
+        if (question === '') { appendBtw('assistant', BTW_USAGE); return; }
+        if (question !== undefined) {
+          pushInputHistory(text);
+          resetHistoryNavigation();
+          if (idle) void submit(text);
+          else void runBtw(question);
+          return;
+        }
+        // 其他斜杠命令先回到主对话再按原逻辑执行；执行中仍按原逻辑丢弃。
+        if (!idle) return;
+        updateBtwView(false);
+        setScrollUp(0);
+        pushInputHistory(text);
+        resetHistoryNavigation();
+        void submit(text);
+        return;
+      }
       if (idle) {
         pushInputHistory(text);
         resetHistoryNavigation();
@@ -624,7 +672,6 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         return;
       }
       // 执行中仅 /btw 可插话，其他输入丢弃。
-      const question = parseBtwQuestion(text);
       if (question === undefined) return;
       pushInputHistory(text);
       resetHistoryNavigation();
@@ -678,8 +725,10 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     title={failure.info.title} reason={failure.info.reason} detail={failure.info.detail} allowSkip={failure.info.allowSkip}
     onDecision={(decision) => failure.resolve(decision)} />;
   if (review) return <App env={review.env} initial={initialRoute(review.args.view, review.args.modules?.[0], review.args.runId, review.args.only)} onExitToParent={review.close} />;
-  // 折叠时隐藏已结束的工具条目，并在消息末尾提示数量；展开时不显示提示。
-  const hiddenToolCount = toolExpanded ? 0 : messages.filter((m) => m.role === 'tool' && m.status !== 'running').length;
+  // 旁支视图只渲染旁支问答流；主对话消息与工具条目冻结在后台继续累积。
+  const viewMessages: Array<(ChatMessage & { reportLines?: Array<{ text: string; truncate: boolean }> }) | ToolEntry> = btwView ? btwMessages : messages;
+  // 折叠时隐藏已结束的工具条目，并在消息末尾提示数量；展开或旁支视图时不显示提示。
+  const hiddenToolCount = !btwView && !toolExpanded ? messages.filter((m) => m.role === 'tool' && m.status !== 'running').length : 0;
   // 滚动条：按可视比例计算滑块长度，按已翻看位置计算滑块起点。
   const thumb = maxScroll > 0 ? Math.max(1, Math.round(viewport * viewport / height)) : 0;
   const thumbStart = maxScroll > 0 ? Math.round((maxScroll - offset) / maxScroll * (viewport - thumb)) : 0;
@@ -687,7 +736,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     <Box height={viewport} overflow="hidden" flexShrink={0}>
       <Box ref={content} position="absolute" top={-(maxScroll - offset)} width={Math.max(1, fullWidth - 2)} flexDirection="column">
         <SessionHeader info={options.info} width={Math.max(1, fullWidth - 2)} busy={busy} launchedAt={launchedAt} usage={sessionUsage} />
-        {messages.map((m, i) => m.role === 'user'
+        {viewMessages.map((m, i) => m.role === 'user'
           // 用户消息底色与 header 提示文字同色（gray），随终端主题保持一致
           ? <Box key={i} backgroundColor="gray"><Text color="black">{safeText(m.content)}</Text></Box>
           : m.role === 'tool'
@@ -698,9 +747,11 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
             {m.reportLines.map(({ text, truncate }, index) => <Text key={index} wrap={truncate ? 'truncate-end' : 'wrap'}>{safeText(text).replace(/\n/g, '\\n')}</Text>)}
           </Box> : <Text key={i}>{safeText(m.content)}</Text>)}
         {hiddenToolCount > 0 && <Text color="gray" wrap="truncate-end">{TOOL_SUMMARY(hiddenToolCount)}</Text>}
-        {btwRunning && !busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 旁支提问进行中</Text>}
-        {busy && activity.map((line, i) => <Text key={`activity-${i}`} color="gray" wrap="truncate-end">  {safeText(line)}</Text>)}
-        {busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 执行中 {Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s，Ctrl+C 中断并等待清理</Text>}
+        {btwView && <Text color="gray" wrap="truncate-end">旁支视图：直接输入追问，Esc 返回主对话</Text>}
+        {btwRunning && (btwView || !busy) && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 旁支提问进行中</Text>}
+        {!btwView && busy && activity.map((line, i) => <Text key={`activity-${i}`} color="gray" wrap="truncate-end">  {safeText(line)}</Text>)}
+        {!btwView && busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 执行中 {Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s，Ctrl+C 中断并等待清理</Text>}
+        {btwView && busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 主任务执行中 {Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s</Text>}
       </Box>
       {thumb > 0 && <Box position="absolute" left={fullWidth - 1} top={thumbStart} flexDirection="column">
         {Array.from({ length: thumb }, (_, i) => <Text key={i} color="gray">{thumbChar(i, thumb)}</Text>)}
