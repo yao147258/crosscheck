@@ -78,6 +78,8 @@ const MODEL_COMMANDS = new Set(['init', 'profile', 'reqs', 'plan', 'run']);
 // 旁支提问：不带问题时提示用法；同一时间只允许一个，重复提交给出提示。
 const BTW_USAGE = '用法：/btw <问题>';
 const BTW_BUSY = '旁支提问进行中，请等待完成';
+// 输入历史：仅内存保留本次会话已提交输入，↑/↓ 切换；超出上限淘汰最旧。
+const INPUT_HISTORY_LIMIT = 100;
 /** 解析旁支提问：/btw 后直接跟问题；undefined 表示不是旁支命令，空串表示缺少问题。 */
 export function parseBtwQuestion(text: string): string | undefined {
   const match = /^\/btw(?:\s+([\s\S]*))?$/.exec(text.trim());
@@ -130,6 +132,10 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const btwActive = useRef(false);
   const btwRun = useRef<Promise<void> | undefined>(undefined);
   const [btwRunning, setBtwRunning] = useState(false);
+  // 输入历史与浏览位置：index 为 null 表示未在历史中编辑（当前输入是草稿）。
+  const inputHistory = useRef<string[]>([]);
+  const historyIndex = useRef<number | null>(null);
+  const historyDraft = useRef('');
   const usageRevision = useRef(0);
   const refreshUsage = useCallback(async () => {
     const revision = ++usageRevision.current;
@@ -198,6 +204,44 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     return () => options.mouseTracking?.(false);
   }, [review, ask, options.mouseTracking]);
   const append = (role: ChatMessage['role'], content: string) => setMessages((items) => [...items, { role, content }]);
+  // 记录一条已提交输入；连续重复不重复记录，超出上限淘汰最旧。
+  const pushInputHistory = (text: string) => {
+    if (!text) return;
+    const entries = inputHistory.current;
+    if (entries.at(-1) === text) return;
+    entries.push(text);
+    if (entries.length > INPUT_HISTORY_LIMIT) entries.splice(0, entries.length - INPUT_HISTORY_LIMIT);
+  };
+  // 退出历史浏览：下一次 ↑ 从最新项开始。
+  const resetHistoryNavigation = () => { historyIndex.current = null; historyDraft.current = ''; };
+  const clearInputHistory = () => { inputHistory.current = []; resetHistoryNavigation(); };
+  // ↑/↓ 切换历史输入：首次 ↑ 暂存当前草稿，越过最新项后 ↓ 恢复草稿。
+  const navigateHistory = (delta: -1 | 1) => {
+    const entries = inputHistory.current;
+    if (!entries.length) return;
+    let index = historyIndex.current;
+    if (delta < 0) {
+      if (index === null) {
+        historyDraft.current = inputRef.current;
+        index = entries.length - 1;
+      } else if (index > 0) index -= 1;
+      else return;
+    } else {
+      if (index === null) return;
+      if (index < entries.length - 1) index += 1;
+      else {
+        const draft = historyDraft.current;
+        resetHistoryNavigation();
+        updateInput(draft);
+        updateCaret([...draft].length);
+        return;
+      }
+    }
+    historyIndex.current = index;
+    const value = entries[index]!;
+    updateInput(value);
+    updateCaret([...value].length);
+  };
   const cancel = useCallback(() => {
     externalAbort.current = true;
     btwController.current?.abort();
@@ -391,6 +435,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         if (result.kind === 'clear' || result.kind === 'resume') {
           // 切换会话前先中止在途旁支请求并等其收尾，避免旧会话问答落入新会话的界面与旁支历史。
           await stopBtw();
+          // 输入历史随会话切换清空，避免在新会话里回填旧会话的输入。
+          clearInputHistory();
           // 恢复读取不改变宿主状态；通过取消检查后同步切换 ID、修订、界面消息与宿主上下文。
           if (result.kind === 'resume') {
             result.activate();
@@ -476,15 +522,14 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   // 把终端真实光标定位进输入框：空闲或执行中输入非空时显示在输入文本末尾，其余时候隐藏。
   // useCursor 要求在渲染期间调用（经 useInsertionEffect 在 commit 阶段传播）。
   const cursor = useCursor();
-  // 空闲时光标在输入行；执行中输入非空时输入行回显可编辑内容，光标同样落在该行。
+  // 空闲时光标在输入行；执行中输入非空时输入行同样可编辑，光标落在该行。
   if ((busy && !input) || review || ask || reviewActive.current) cursor.setCursorPosition(undefined);
   else {
     // 显示宽度：CJK 等全角字符按 2 列计，近似值足够光标定位。
-    // 光标 x 按光标前子串的显示宽度计算，与输入光标位置一致。
+    // 光标 x 按光标前子串的显示宽度计算，与输入光标位置一致；输入行前缀固定为“> ”（2 列）。
     const chars = [...safeText(input)];
     const textWidth = chars.slice(0, Math.min(caret, chars.length)).reduce((sum, ch) => sum + ((ch.codePointAt(0) ?? 0) > 0xFF ? 2 : 1), 0);
-    // 执行中前缀为“⠋ > ”（4 列），空闲为“> ”（2 列）。
-    const x = Math.min((busy ? 4 : 2) + textWidth, Math.max(0, width - 1));
+    const x = Math.min(2 + textWidth, Math.max(0, width - 1));
     // Ink 仅在末行有内容、输出不以换行结尾时需要补偿一行。
     const cursorOffset = viewport + inputHeight + hintHeight >= rows ? 1 : 0;
     const y = viewport + (inputHeight >= 3 ? 1 : 0) + cursorOffset;
@@ -541,7 +586,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       return;
     }
     if ((key.upArrow || key.downArrow) && !(idle && matchCommands(inputRef.current).length)) {
-      scrollBy(key.upArrow ? 1 : -1);
+      navigateHistory(key.upArrow ? -1 : 1);
       return;
     }
     if (key.return) {
@@ -549,10 +594,17 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       updateHintIndex(0);
       updateInput('');
       if (!text) return;
-      if (idle) { void submit(text); return; }
+      if (idle) {
+        pushInputHistory(text);
+        resetHistoryNavigation();
+        void submit(text);
+        return;
+      }
       // 执行中仅 /btw 可插话，其他输入丢弃。
       const question = parseBtwQuestion(text);
       if (question === undefined) return;
+      pushInputHistory(text);
+      resetHistoryNavigation();
       if (question === '') { append('assistant', BTW_USAGE); return; }
       void runBtw(question);
       return;
@@ -617,12 +669,13 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
           </Box> : <Text key={i}>{safeText(m.content)}</Text>)}
         {btwRunning && !busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 旁支提问进行中</Text>}
         {busy && activity.map((line, i) => <Text key={`activity-${i}`} color="gray" wrap="truncate-end">  {safeText(line)}</Text>)}
+        {busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 执行中 {Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s，Ctrl+C 中断并等待清理</Text>}
       </Box>
       {thumb > 0 && <Box position="absolute" left={fullWidth - 1} top={thumbStart} flexDirection="column">
         {Array.from({ length: thumb }, (_, i) => <Text key={i} color="gray">{thumbChar(i, thumb)}</Text>)}
       </Box>}
     </Box>
-    <Box width={width} borderStyle="single" borderColor="white" borderLeft={false} borderRight={false} borderTop={inputHeight >= 3} borderBottom={inputHeight >= 2} flexShrink={0}><Text wrap="truncate-start">{busy ? (input ? `${SPINNER[tick % SPINNER.length]} > ${safeText(input)}` : `${SPINNER[tick % SPINNER.length]} 执行中 ${Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s，Ctrl+C 中断并等待清理`) : `> ${safeText(input)}`}</Text></Box>
+    <Box width={width} borderStyle="single" borderColor="white" borderLeft={false} borderRight={false} borderTop={inputHeight >= 3} borderBottom={inputHeight >= 2} flexShrink={0}><Text wrap="truncate-start">{`> ${safeText(input)}`}</Text></Box>
     {hintHeight > 0 && picker && <Box width={width} flexDirection="column" flexShrink={0}>
       <Text bold wrap="truncate-end">{picker.title}</Text>
       {pickerWindow.map(({ item, index }) => <Text key={item.id} bold={index === picker.index}
