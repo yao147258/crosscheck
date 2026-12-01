@@ -41,23 +41,41 @@ export async function buildExistingModulesSummary(
     });
   }
 
+  // 全局阶段先保证“全部模块名 + 计数”都能保留，再在剩余预算内尽量填充条款。
+  // 若按顺序先塞完整摘要，靠前模块可能吃满预算，导致靠后模块名被无谓丢弃。
+  const reduced = summaries.map((summary): ExistingModuleSummary => ({
+    ...summary,
+    clauses: [],
+    truncated: summary.clauseCount > 0,
+    omittedClauses: summary.clauseCount,
+  }));
+
+  if (bytes({ modules: reduced }) <= limits.totalBytes) {
+    // 名称+计数整体放得下：从退化形式出发，按名称顺序逐模块尝试升级为完整摘要。
+    const modules = reduced.map((entry) => ({ ...entry }));
+    for (let index = 0; index < summaries.length; index++) {
+      const candidate = modules.map((entry, i) => (i === index ? summaries[index]! : entry));
+      if (bytes({ modules: candidate }) <= limits.totalBytes) modules[index] = summaries[index]!;
+    }
+    return {
+      modules,
+      truncated: modules.some((module) => module.truncated),
+      omittedClauses: modules.reduce((total, module) => total + module.omittedClauses, 0),
+      omittedModules: 0,
+    };
+  }
+
+  // 名称列表本身超限：按名称顺序尽量保留退化条目，其余整体省略并计入 omittedModules。
   const modules: ExistingModuleSummary[] = [];
   let omittedClauses = 0;
   let omittedModules = 0;
-  for (const summary of summaries) {
-    if (bytes({ modules: [...modules, summary] }) <= limits.totalBytes) {
-      modules.push(summary);
-      omittedClauses += summary.omittedClauses;
+  for (const entry of reduced) {
+    if (bytes({ modules: [...modules, entry] }) <= limits.totalBytes) {
+      modules.push(entry);
+      omittedClauses += entry.omittedClauses;
       continue;
     }
-    // 全局超限时先退化为“仅保留模块名与计数”，仍放不下才整体省略并计入 omittedModules。
-    const reduced = { ...summary, clauses: [], truncated: true, omittedClauses: summary.clauseCount };
-    if (bytes({ modules: [...modules, reduced] }) <= limits.totalBytes) {
-      modules.push(reduced);
-      omittedClauses += reduced.omittedClauses;
-      continue;
-    }
-    omittedClauses += summary.clauseCount;
+    omittedClauses += entry.omittedClauses;
     omittedModules++;
   }
   return {
