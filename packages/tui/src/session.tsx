@@ -8,6 +8,7 @@ import { EnvAskForm } from './env-ask';
 import { StepFailedForm } from './step-failed';
 import { formatTime, safeText, SessionHeader, type SessionInfo } from './header';
 import { initialRoute, type ReviewView } from './routes';
+import { currentTitleState, restoreTerminalTitle, SPINNER_FRAMES, writeTerminalTitle } from './title';
 
 export interface ChatMessage { role: 'user' | 'assistant'; content: string }
 /** 对话流中的工具调用条目：执行中实时出现，结束后原位更新状态；不进会话存档与模型上下文。 */
@@ -72,7 +73,7 @@ export interface RunSessionOptions {
   signal?: AbortSignal;
 }
 
-const SPINNER = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+const SPINNER = SPINNER_FRAMES;
 // 分类图标取 BMP 几何符号，避免终端 emoji 字体缺失或宽度不一致。
 const TOOL_ICONS: Record<ToolCallCategory, string> = {
   browser: '▣', http: '⇄', db: '▤', fixture: '⚙', profile: '◈', requirements: '☰', project: '▦', delegate: '↳',
@@ -132,6 +133,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     return (options.slashCommands ?? []).filter((command) => command.name.startsWith(prefix));
   };
   const [busy, setBusy] = useState(false);
+  // 最近一次操作的确定结果：标签标题据此在空闲时保持 ✓/✗，直到下次执行。
+  const [titleOutcome, setTitleOutcome] = useState<'done' | 'failed'>();
   // 工具调用条目默认折叠：只显示执行中的条目，Ctrl+O 展开全部历史条目。
   const [toolExpanded, setToolExpanded] = useState(false);
   const [sessionUsage, setSessionUsage] = useState<string>();
@@ -223,6 +226,13 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     const timer = setInterval(() => setTick((value) => value + 1), 120);
     return () => clearInterval(timer);
   }, [busy, btwRunning]);
+  // 标签标题与进度：运行中显示动态符号，结束后保持最近结果；审核等接管界面期间冻结。
+  // 标题按约 480ms 节流写入，避免重复设置进度状态导致标签动画反复重启动。
+  const titleTick = Math.floor(tick / 4) * 4;
+  useEffect(() => {
+    const state = currentTitleState({ busy, btwRunning, suspended: !!(review || ask || failure), outcome: titleOutcome });
+    if (state) writeTerminalTitle(state, titleTick);
+  }, [busy, btwRunning, review, ask, failure, titleOutcome, titleTick]);
   useEffect(() => {
     if (review || ask) return;
     options.mouseTracking?.(true);
@@ -418,6 +428,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       await settleUsage();
       reviewActive.current = false;
       operation.current = undefined;
+      // 无确定结果的操作（清空、切换会话）不改变标签状态。
+      if (outcome) setTitleOutcome(failure || outcome.status === 'error' ? 'failed' : 'done');
       setBusy(false);
       setActivity([]);
       // 退出前等待在途旁支请求收尾，避免组件卸载后进程仍被挂起的模型请求拖住。
@@ -773,5 +785,5 @@ export async function runSession(options: RunSessionOptions): Promise<number> {
   if (options.signal?.aborted) return 2;
   const instance = render(createElement(SessionApp, { options }), { exitOnCtrlC: false });
   try { return await instance.waitUntilExit() === 2 ? 2 : 0; }
-  finally { instance.cleanup(); }
+  finally { instance.cleanup(); restoreTerminalTitle(); }
 }
