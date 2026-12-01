@@ -569,7 +569,8 @@ it.each([
   const asks: Array<{ title: string; reason: string; detail: string }> = [];
   const code = await cliMain([command, 'M', '--project', root], { log: () => {}, dependencies: { ...deps(model), failurePrompt: async (info) => { asks.push(info); return 'retry'; } } });
   expect(code).toBe(0);
-  expect(asks).toEqual([{ title, reason: 'model-error', detail: '上游过载' }]);
+  // plan 显式传 allowSkip（单模块为 false），reqs 不传该字段。
+  expect(asks).toEqual([{ title, reason: 'model-error', detail: '上游过载', ...(command === 'plan' ? { allowSkip: false } : {}) }]);
   expect(model.doGenerateCalls).toHaveLength(2);
 });
 
@@ -590,4 +591,59 @@ it('失败询问收到的详情已按已知密钥脱敏', async () => {
   const code = await cliMain(['reqs', 'M', '--project', root], { log: () => {}, dependencies: { ...deps(model), failurePrompt: async (info) => { details.push(info.detail); return 'abort'; } } });
   expect(code).toBe(2);
   expect(details).toEqual(['鉴权失败：[REDACTED]']);
+});
+
+it('plan 全部模块依次生成，无条款模块跳过', async () => {
+  const { root, artifacts } = await project();
+  const approvals = Approvals.empty();
+  await approveProfile(artifacts, approvals);
+  const a = ClauseSchema.parse({ id: 'A-AC-1', text: 'A 条款', source: { file: 'docs/需求.md', line: 1, excerpt: '用户可以下单' } });
+  const b = ClauseSchema.parse({ id: 'B-AC-1', text: 'B 条款', source: { file: 'docs/需求.md', line: 2, excerpt: '订单列表按时间倒序' } });
+  await artifacts.saveClauses('A', [a]);
+  await artifacts.saveClauses('B', [b]);
+  approvals.approve('clause', a.id, a, '人工');
+  await approvals.save(artifacts);
+  const model = scriptedModel([
+    finish([{ id: 'A-TC-1', covers: ['A-AC-1'], fixtures: [], actor: 'guest', steps: ['A'], expectations: [{ id: 'E1', text: 'A', evidence: ['dom'] }] }]),
+  ]);
+  const logs: string[] = [];
+  expect(await cliMain(['plan', '--project', root], { log: (line) => logs.push(line), dependencies: deps(model) })).toBe(0);
+  expect(await artifacts.loadCases('A')).toHaveLength(1);
+  expect(logs.join('\n')).toContain('模块 B 没有已确认且 active 的条款，跳过');
+  expect(logs.join('\n')).toContain('模块 A'); // 成功写入提示
+});
+
+it.each(['skip', 'abort'] as const)('plan 全部模块失败时按 %s 处置', async (decision) => {
+  const { root, artifacts } = await project();
+  const approvals = Approvals.empty();
+  await approveProfile(artifacts, approvals);
+  const a = ClauseSchema.parse({ id: 'A-AC-1', text: 'A 条款', source: { file: 'docs/需求.md', line: 1, excerpt: '用户可以下单' } });
+  const b = ClauseSchema.parse({ id: 'B-AC-1', text: 'B 条款', source: { file: 'docs/需求.md', line: 2, excerpt: '订单列表按时间倒序' } });
+  await artifacts.saveClauses('A', [a]);
+  await artifacts.saveClauses('B', [b]);
+  approvals.approve('clause', a.id, a, '人工');
+  approvals.approve('clause', b.id, b, '人工');
+  await approvals.save(artifacts);
+  const model = scriptedModel([
+    { error: new Error('上游过载') },
+    finish([{ id: 'B-TC-1', covers: ['B-AC-1'], fixtures: [], actor: 'guest', steps: ['B'], expectations: [{ id: 'E1', text: 'B', evidence: ['dom'] }] }]),
+  ]);
+  const asks: Array<{ allowSkip?: boolean }> = [];
+  const code = await cliMain(['plan', '--project', root], {
+    log: () => {},
+    dependencies: { ...deps(model), failurePrompt: async (info) => { asks.push(info); return decision; } },
+  });
+  expect(code).toBe(2);
+  expect(asks[0]).toMatchObject({ title: '用例规划（模块 A）', allowSkip: true });
+  expect(await artifacts.loadCases('A')).toEqual([]);
+  if (decision === 'skip') expect(await artifacts.loadCases('B')).toHaveLength(1);
+  else expect(model.doGenerateCalls).toHaveLength(1);
+});
+
+it('plan 指定不存在模块时列出可选模块并退出 2', async () => {
+  const { root } = await plannableProject();
+  const logs: string[] = [];
+  expect(await cliMain(['plan', '不存在', '--project', root], { log: (line) => logs.push(line), dependencies: deps(scriptedModel([])) })).toBe(2);
+  expect(logs.join('\n')).toContain('模块不存在：不存在');
+  expect(logs.join('\n')).toContain('可选模块：M');
 });
