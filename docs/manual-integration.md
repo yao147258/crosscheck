@@ -57,9 +57,9 @@ crosscheck
 /run 登录
 ```
 
-模块名允许汉字、英文字母、数字和下划线，UTF-8 编码后最长 200 字节；输入按 NFC 规范化后用于 `.crosscheck/requirements/`、`.crosscheck/cases/` 的文件名和条款/用例 ID 前缀。`/plan` 的模块名不能含连字符（`-`），`/review`、`/run` 选择历史模块时允许名称内部含连字符；整条流程需使用同一模块名。
+模块名允许汉字、英文字母、数字和下划线，不能是 `全部`，UTF-8 编码后最长 200 字节；输入按 NFC 规范化后用于 `.crosscheck/requirements/`、`.crosscheck/cases/` 的文件名和条款/用例 ID 前缀。`/plan` 的模块名不能含连字符（`-`），`/review`、`/run` 选择历史模块时允许名称内部含连字符，但不能以 `-` 开头；整条流程需使用同一模块名。
 
-`/reqs` 的“登录”是主题筛选，最终模块名由模型决定；后续命令里的“登录”必须是实际模块名。`/plan`、`/run` 不带模块或写 `全部` 表示全部模块。`--module` 已移除。`run --resume` 会把紧随其后的参数当作 runId，模块名应写在 `--resume` 之前，例如 `crosscheck run M --resume`。
+`/reqs` 的“登录”是主题筛选，最终模块名由模型决定；后续命令里的“登录”必须是实际模块名。`/plan`、`/run` 不带模块或写 `全部` 表示全部模块；`/review clauses`、`/review cases` 不带模块或写 `全部` 时进入模块列表。`--module` 已移除。`run --resume` 会把紧随其后的参数当作 runId，模块名应写在 `--resume` 之前，例如 `crosscheck run M --resume`。
 
 `/init` 扫描项目并生成 `.crosscheck/notes.md`，以 `auto` 自动确认，再生成 `.crosscheck/system/` 中缺少有效确认的画像。对未确认的 `api-catalog` 和 `pages`，逐条核验来源：至少有一条通过且没有来源读取故障时，才剔除未通过项、输出剔除信息并对整份画像自动确认。没有通过项（包括原本为空）、来源读取故障，或画像引用了未被扫描登记的显式 `--openapi` 文件时，保留该画像原稿并提示人工审核；若是读取故障，也可排查后重试。显式指定 OpenAPI 不会改变扫描忽略规则。来源匹配只证明指定行包含摘录，不证明画像的语义正确。`environments`、`auth`、`data-model`、`fixtures`、`guardrails` 始终由人确认。`/review profile` 和 `/status` 显示有效已确认画像的确认人；`auto` 为自动确认保留，历史同名记录不迁移，无法与自动确认区分。
 
