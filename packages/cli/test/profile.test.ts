@@ -429,3 +429,14 @@ it('探索代理失败时降级为只用插件扫描事实', async () => {
   expect(await cliMain(['profile', '--project', root], { log: (line) => logs.push(line), dependencies: deps(model) })).toBe(0);
   expect(logs.join('\n')).toContain('仅使用插件扫描事实');
 });
+
+it('画像合成使用 discovery 预算，不受 perCase 收紧影响', async () => {
+  const { root, artifacts } = await project(true);
+  // perCase.tokens 收紧到 10（脚本默认单次用量 15 必超）；discovery 显式不限时且额度充足
+  await artifacts.writeYaml('config.yaml', { budget: { perCase: { tokens: 10 }, discovery: { minutes: null } } });
+  const model = scriptedModel([EXPLORE, ...STEPS]);
+  const logs: string[] = [];
+  expect(await cliMain(['profile', '--project', root], { log: (line) => logs.push(line), dependencies: deps(model) })).toBe(0);
+  for (const name of Object.keys(FILES)) expect(await readProfileFile(artifacts, name as keyof typeof FILES)).toMatchObject({ present: true, ok: true });
+  expect(logs.join('\n')).not.toContain('预算耗尽');
+});

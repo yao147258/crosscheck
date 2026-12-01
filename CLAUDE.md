@@ -42,7 +42,7 @@ pnpm workspace，12 个包，依赖方向：core/models/agent 等底层包绝不
 
 ### 预算体系
 
-`packages/core/src/budget/budget.ts`：steps/tokens/minutes 三维。项目 `.crosscheck/config.yaml` 的 `budget.perCase`（默认 60 步/40 万 token/10 分钟）用于单用例执行**和画像合成步骤**（`packages/cli/src/profile.ts:110`）；`budget.discovery`（默认 80 步/60 万 token/15 分钟）用于 init 笔记生成与模型探索。`exhausted()` 是每轮检查，`overrun()` 是调用后检查（严格大于才判超额），agent 循环据此以 reason `budget` 阻断。`minutes` 可显式写 `null` 表示不限时（省略取默认值）；不限时 `remainingMs()` 返回 `Infinity`，消费点必须以 `Number.isFinite` 判断后再创建死线（`setTimeout` 会钳到 1ms 立即触发；`AbortSignal.timeout` 直接抛 RangeError）。
+`packages/core/src/budget/budget.ts`：steps/tokens/minutes 三维。项目 `.crosscheck/config.yaml` 的 `budget.perCase`（默认 60 步/40 万 token/10 分钟）用于单用例执行；`budget.discovery`（默认 80 步/60 万 token/15 分钟）用于 init 笔记生成、模型探索与画像合成步骤（`packages/cli/src/profile.ts:110`）。`exhausted()` 是每轮检查，`overrun()` 是调用后检查（严格大于才判超额），agent 循环据此以 reason `budget` 阻断。`minutes` 可显式写 `null` 表示不限时（省略取默认值）；不限时 `remainingMs()` 返回 `Infinity`，消费点必须以 `Number.isFinite` 判断后再创建死线（`setTimeout` 会钳到 1ms 立即触发；`AbortSignal.timeout` 直接抛 RangeError）。
 
 ### 阻断原因与检查点
 

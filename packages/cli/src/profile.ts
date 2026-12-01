@@ -107,13 +107,13 @@ export async function profileCommand(args: CliArgs, log: (s: string) => void, de
       cleanContext: (value) => redactor.value(value),
       models,
       onEnvironmentsMissing: ask ? () => ask({ candidates: extractUrlCandidates(notes, [...scan.facts, ...explored]) }) : undefined,
-      budget: () => new BudgetTracker(config.budget.perCase),
+      budget: () => new BudgetTracker(config.budget.discovery),
       checkpointForStep: async (files) => {
         const step = { store: synthStore, stage: 'extract', log, id: `profile-synthesize:${files.join('+')}`, fingerprint: synthFingerprint };
         const stepResume = await loadStageCheckpoint(step);
         return {
           resumeMessages: stepResume?.messages,
-          budget: stepResume ? BudgetTracker.resume(config.budget.perCase, stepResume.budgetSnapshot) : undefined,
+          budget: stepResume ? BudgetTracker.resume(config.budget.discovery, stepResume.budgetSnapshot) : undefined,
           checkpoint: stageCheckpointHooks(step),
         };
       },
