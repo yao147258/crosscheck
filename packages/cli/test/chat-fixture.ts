@@ -26,7 +26,7 @@ const worstOf = (statuses: ExpectationStatus[]): ExpectationStatus => statuses.r
 export async function writeRunFixture(artifacts: ArtifactStore, run: FixtureRun): Promise<void> {
   const fingerprint = `sha256:${'a'.repeat(64)}`;
   const manifest = RunManifestSchema.parse({ version: 1, runId: run.runId, fingerprint, environment: 'local', selectedCaseIds: [...new Set(run.cases.map((item) => item.caseId))], status: run.status ?? 'completed', start: run.start, end: (run.status ?? 'completed') === 'completed' ? run.start : null });
-  const cases: CaseResult[] = run.cases.map((item) => {
+  const allCases: CaseResult[] = run.cases.map((item) => {
     const expectations = item.expectations.map(expectationResult);
     const status = worstOf(expectations.map((expectation) => expectation.status));
     return CaseResultSchema.parse({
@@ -38,15 +38,19 @@ export async function writeRunFixture(artifacts: ArtifactStore, run: FixtureRun)
       suggestions: item.suggestions ?? [], drift: item.drift ?? [],
     });
   });
-  const raw = {
-    version: 1 as const, manifest, cases,
+  // 真实 results.json 每个用例只保留最高一次尝试；各次尝试写入 attempts 目录。
+  const latest = new Map<string, CaseResult>();
+  for (const item of allCases) {
+    const previous = latest.get(item.caseId);
+    if (!previous || item.attempt > previous.attempt) latest.set(item.caseId, item);
+  }
+  const cases = [...latest.values()];
+  const result = RunResultSchema.parse({
+    version: 1, manifest, cases,
     status: worstOf(cases.map((item) => item.status)),
     usage: { inputTokens: 0, outputTokens: 0, pricingKnown: false, cost: null },
     budget: { steps: 0, tokens: 0, elapsedMs: 0 },
-  };
-  // 真实 results.json 每个用例只保留最新一次尝试；趋势测试需要同一运行的多次尝试，
-  // 此时跳过运行级唯一性约束（每条尝试仍经 CaseResultSchema 校验）。
-  const result = new Set(cases.map((item) => item.caseId)).size === cases.length ? RunResultSchema.parse(raw) : raw;
+  });
   const displayCases = run.cases.filter((item, index, all) => all.findIndex((candidate) => candidate.caseId === item.caseId) === index);
   const display = {
     clauses: [{ id: 'M-AC-1', text: '条款原文', source: { file: '需求.md', line: 1, excerpt: '原文' }, status: 'active', notes: '' }],
@@ -54,5 +58,6 @@ export async function writeRunFixture(artifacts: ArtifactStore, run: FixtureRun)
   };
   await artifacts.writeJson(`runs/${run.runId}/manifest.json`, manifest);
   await artifacts.writeJson(`runs/${run.runId}/results.json`, result);
+  for (const item of allCases) await artifacts.writeJson(`runs/${run.runId}/cases/${item.caseId}/attempts/${item.attempt}/result.json`, item);
   await artifacts.writeJson(`runs/${run.runId}/input.json`, { version: 1, policy: 'plan2-task9-http-db-v1', sourceFingerprint: fingerprint, fingerprint, displayDigest: contentHash(display), display });
 }

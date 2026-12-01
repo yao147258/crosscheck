@@ -271,13 +271,16 @@ export async function loadRunsComparison(context: ChatToolContext, baseRunId?: s
   };
 }
 
-/** 历史汇总可能包含同一用例的多次尝试；只校验单条尝试，不套用运行级唯一性约束。 */
-const CaseHistoryResultSchema = z.object({ cases: z.array(CaseResultSchema) });
-
 export interface CaseHistoryAttempt { attempt: number; status: ExpectationStatus; expectations: Array<{ expectationId: string; status: ExpectationStatus }>; reliabilityErrors: number; suggestions: number }
 export interface CaseHistoryRun { runId: string; start: string; attempts: CaseHistoryAttempt[] }
 export interface CaseHistory { available: true; caseId: string; runs: CaseHistoryRun[]; truncated: boolean }
 export type CaseHistoryResult = CaseHistory | { available: false; reason: string };
+
+const historyAttempt = (item: CaseResult): CaseHistoryAttempt => ({
+  attempt: item.attempt, status: item.status,
+  expectations: item.expectations.map((expectation) => ({ expectationId: expectation.expectationId, status: expectation.status })),
+  reliabilityErrors: item.reliability.errors.length, suggestions: item.suggestions.length,
+});
 
 export async function loadCaseHistory(context: ChatToolContext, caseId: string, limit = 10): Promise<CaseHistoryResult> {
   if (!CaseIdSchema.safeParse(caseId).success) return { available: false, reason: `用例 ID 不合法：${caseId}` };
@@ -289,15 +292,24 @@ export async function loadCaseHistory(context: ChatToolContext, caseId: string, 
     try {
       const run = await RunStore.load(context.artifacts, runId);
       if (run.manifest.status !== 'completed') continue;
-      const result = await context.artifacts.readJson(`runs/${runId}/results.json`, CaseHistoryResultSchema);
+      const result = await context.artifacts.readJson(`runs/${runId}/results.json`, RunResultSchema);
       if (!result) continue;
-      const attempts = result.cases.filter((item) => item.caseId === caseId);
-      if (!attempts.length) continue;
-      runs.push({ runId, start: run.manifest.start, attempts: [...attempts].sort((a, b) => a.attempt - b.attempt).map((item) => ({
-        attempt: item.attempt, status: item.status,
-        expectations: item.expectations.map((expectation) => ({ expectationId: expectation.expectationId, status: expectation.status })),
-        reliabilityErrors: item.reliability.errors.length, suggestions: item.suggestions.length,
-      })) });
+      const summary = result.cases.find((item) => item.caseId === caseId);
+      if (!summary) continue;
+      // 多次尝试保存在真实提交点目录中；results.json 只保留最高一次尝试。
+      const root = `runs/${runId}/cases/${caseId}/attempts`;
+      const names = (await context.artifacts.list(root)).filter((name) => /^[1-9]\d*$/.test(name)).map(Number).sort((a, b) => a - b);
+      const attempts: CaseHistoryAttempt[] = [];
+      for (const attempt of names) {
+        try {
+          const saved = await context.artifacts.readJson(`${root}/${attempt}/result.json`, CaseResultSchema);
+          if (saved) attempts.push(historyAttempt(saved));
+        } catch { /* 单条损坏尝试跳过 */ }
+      }
+      // 老数据或简化数据没有 attempts 目录时，退回汇总中的那一条。
+      const effective = names.length === 0 ? [historyAttempt(summary)] : attempts;
+      if (!effective.length) continue;
+      runs.push({ runId, start: run.manifest.start, attempts: effective });
     } catch { /* 单条损坏运行不阻断趋势查询 */ }
   }
   return { available: true, caseId, runs, truncated: runs.length >= capped };

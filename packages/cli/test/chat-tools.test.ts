@@ -1,4 +1,5 @@
 import { afterEach, expect, it } from 'vitest';
+import { RunResultSchema } from '@crosscheck/core';
 import type { ProjectStatus } from '@crosscheck/tui';
 import { clause, cleanupProjects, createProject, testCase } from '../../tui/test/fixture';
 import {
@@ -151,6 +152,21 @@ it('case_history 从新到旧返回该用例的尝试与预期状态', async () 
   if (!history.available) throw new Error('不应不可用');
   expect(history.runs.map((item) => item.runId)).toEqual([RUN_B, RUN_A]);
   expect(history.runs[0]!.attempts.map((item) => [item.attempt, item.status])).toEqual([[1, 'FAIL'], [2, 'PASS']]);
+});
+
+it('多次尝试运行仍写出合法且每用例唯一的汇总', async () => {
+  const { artifacts } = await createProject({ profile: false });
+  await writeRunFixture(artifacts, { runId: RUN_B, start: '2026-12-01T02:00:00.000Z', cases: [
+    { caseId: 'M-TC-1', attempt: 1, expectations: [{ expectationId: 'E1', status: 'FAIL' }] },
+    { caseId: 'M-TC-1', attempt: 2, expectations: [{ expectationId: 'E1', status: 'PASS' }] },
+    { caseId: 'M-TC-2', expectations: [{ expectationId: 'E1', status: 'PASS' }] },
+  ] });
+  const bytes = await artifacts.readBytes(`runs/${RUN_B}/results.json`);
+  if (!bytes) throw new Error('汇总缺失');
+  const parsed = RunResultSchema.safeParse(JSON.parse(bytes.toString('utf8')));
+  if (!parsed.success) throw new Error('汇总应当合法');
+  expect(new Set(parsed.data.cases.map((item) => item.caseId)).size).toBe(parsed.data.cases.length);
+  expect(parsed.data.cases.find((item) => item.caseId === 'M-TC-1')?.attempt).toBe(2);
 });
 
 it('case_history 对非法用例 ID 返回不可用原因', async () => {
