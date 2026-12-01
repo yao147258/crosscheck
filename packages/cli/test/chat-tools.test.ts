@@ -4,6 +4,8 @@ import { clause, cleanupProjects, createProject, testCase } from '../../tui/test
 import {
   CHAT_TOOL_LIMITS, createChatTools, deriveNextSteps, loadCasesOverview, loadProjectStatus, loadRequirementsOverview, truncateText,
 } from '../src/chat-tools';
+import { writeRunFixture } from './chat-fixture';
+import { loadRunReport, loadRunsOverview } from '../src/chat-tools';
 
 afterEach(async () => { await cleanupProjects(); });
 
@@ -61,10 +63,56 @@ it('非法模块名返回不可用原因而不是抛出', async () => {
   expect(result).toEqual({ available: false, reason: expect.stringContaining('模块名不合法') });
 });
 
-it('创建三个基础只读工具，全部属于 project 类别', async () => {
+const RUN_A = '20261201T010000000Z-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const RUN_B = '20261201T020000000Z-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+
+it('list_runs 按新到旧列出运行，不读取汇总', async () => {
+  const { artifacts, session } = await createProject({ profile: false });
+  await writeRunFixture(artifacts, { runId: RUN_A, start: '2026-12-01T01:00:00.000Z', cases: [{ caseId: 'M-TC-1', expectations: [{ expectationId: 'E1', status: 'FAIL' }] }] });
+  await writeRunFixture(artifacts, { runId: RUN_B, start: '2026-12-01T02:00:00.000Z', cases: [{ caseId: 'M-TC-1', expectations: [{ expectationId: 'E1', status: 'PASS' }] }] });
+  const runs = await loadRunsOverview({ artifacts, approvals: session.approvals });
+  expect(runs.map((item) => item.runId)).toEqual([RUN_B, RUN_A]);
+  expect(runs[0]).toMatchObject({ status: 'completed', selectedCases: 1 });
+});
+
+it('run_report 默认最新运行，返回问题预期的文本、双方理由与待裁决数', async () => {
+  const { artifacts, session } = await createProject({ profile: false });
+  await writeRunFixture(artifacts, {
+    runId: RUN_A, start: '2026-12-01T01:00:00.000Z',
+    cases: [{ caseId: 'M-TC-1', expectations: [{ expectationId: 'E1', status: 'FAIL', reasoning: '接口返回 500' }], suggestions: ['检查下游服务'], drift: [], errors: ['首次超时'] }],
+  });
+  const report = await loadRunReport({ artifacts, approvals: session.approvals });
+  expect(report.available).toBe(true);
+  if (!report.available) throw new Error('不应不可用');
+  expect(report.runId).toBe(RUN_A);
+  expect(report.counts.FAIL).toBe(1);
+  expect(report.pendingDispositions).toBe(1);
+  expect(report.problems[0]).toMatchObject({
+    caseId: 'M-TC-1', expectationId: 'E1', status: 'FAIL', expectationText: '预期 E1 的文本',
+    executorReasoning: '接口返回 500', reviewerReasoning: '接口返回 500', suggestions: ['检查下游服务'], reliabilityErrors: ['首次超时'],
+  });
+});
+
+it('最新运行未完成时返回不可用并给出最近已完成运行', async () => {
+  const { artifacts, session } = await createProject({ profile: false });
+  await writeRunFixture(artifacts, { runId: RUN_A, start: '2026-12-01T01:00:00.000Z', cases: [{ caseId: 'M-TC-1', expectations: [{ expectationId: 'E1', status: 'PASS' }] }] });
+  await writeRunFixture(artifacts, { runId: RUN_B, start: '2026-12-01T02:00:00.000Z', status: 'running', cases: [{ caseId: 'M-TC-1', expectations: [{ expectationId: 'E1', status: 'BLOCKED' }] }] });
+  const report = await loadRunReport({ artifacts, approvals: session.approvals });
+  expect(report).toMatchObject({ available: false, runId: RUN_B, status: 'running', latestCompletedRunId: RUN_A });
+});
+
+it('指定不存在的运行 ID 返回不可用原因', async () => {
+  const { artifacts, session } = await createProject({ profile: false });
+  const report = await loadRunReport({ artifacts, approvals: session.approvals }, 'not-a-run');
+  expect(report.available).toBe(false);
+  if (report.available) throw new Error('不应可用');
+  expect(report.reason).toContain('运行不可用');
+});
+
+it('创建五个只读工具，全部属于 project 类别', async () => {
   const { artifacts, session } = await createProject({ profile: false });
   const tools = createChatTools({ artifacts, approvals: session.approvals });
-  expect(tools.map((tool) => tool.name)).toEqual(['project_status', 'list_requirements', 'list_cases']);
+  expect(tools.map((tool) => tool.name)).toEqual(['project_status', 'list_runs', 'run_report', 'list_requirements', 'list_cases']);
   expect(tools.every((tool) => tool.category === 'project')).toBe(true);
   expect(CHAT_TOOL_LIMITS.listRows).toBe(300);
   expect(truncateText('abcdef', 3)).toBe('abc…（已截断）');
