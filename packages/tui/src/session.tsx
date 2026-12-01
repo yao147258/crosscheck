@@ -55,6 +55,8 @@ export interface RunSessionOptions {
   resolveReview: (args: Extract<SlashCommandResult, { kind: 'review' }>['args'], signal: AbortSignal) => Promise<ReviewEnv>;
   /** 发送聊天请求；snapshot 为宿主在 begin 阶段读取的四项统计 JSON，透传即可。 */
   chatReply: (text: string, snapshot: string | undefined, signal: AbortSignal, onProgress?: SessionProgress, registerSettle?: RegisterSessionSettle) => Promise<string>;
+  /** 旁支提问：基于当前对话回答一次，不写会话存档、不改主上下文；执行中也可调用。 */
+  btwReply?: (text: string, signal: AbortSignal, onProgress?: SessionProgress, registerSettle?: RegisterSessionSettle) => Promise<string>;
   /** 业务结果提交成功后由宿主登记本轮消息对；snapshot 原样透传。 */
   /** 宿主登记聊天消息对；可返回 Promise，返回值在轮次收尾内等待（实现方保证不 reject）。 */
   commitChat?: (input: string, snapshot: string | undefined, reply: string) => void | Promise<void>;
@@ -73,6 +75,14 @@ const ACTIVITY_LINES = 6;
 // 会话选择候选的可见窗口行数；超出时以高亮项为中心滚动。
 const PICKER_WINDOW = 8;
 const MODEL_COMMANDS = new Set(['init', 'profile', 'reqs', 'plan', 'run']);
+// 旁支提问：不带问题时提示用法；同一时间只允许一个，重复提交给出提示。
+const BTW_USAGE = '用法：/btw <问题>';
+const BTW_BUSY = '旁支提问进行中，请等待完成';
+/** 解析旁支提问：/btw 后直接跟问题；undefined 表示不是旁支命令，空串表示缺少问题。 */
+export function parseBtwQuestion(text: string): string | undefined {
+  const match = /^\/btw(?:\s+([\s\S]*))?$/.exec(text.trim());
+  return match ? (match[1] ?? '').trim() : undefined;
+}
 const SESSION_CONTROLS = new Set(['clear', 'exit', 'sessions', 'resume']);
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 const USAGE_UNAVAILABLE = '会话用量：统计不完整（无法读取）';
@@ -114,6 +124,12 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const [busy, setBusy] = useState(false);
   const [sessionUsage, setSessionUsage] = useState<string>();
   const operation = useRef<AbortController | undefined>(undefined);
+  // 旁支提问的独立控制器：与主操作并发，Ctrl+C 与外部退出优先取消旁支请求。
+  const btwController = useRef<AbortController | undefined>(undefined);
+  // 旁支请求的生命周期：btwActive 控制单例与告警收集（收尾期间仍为真），btwRun 供切换会话/退出前等待完成。
+  const btwActive = useRef(false);
+  const btwRun = useRef<Promise<void> | undefined>(undefined);
+  const [btwRunning, setBtwRunning] = useState(false);
   const usageRevision = useRef(0);
   const refreshUsage = useCallback(async () => {
     const revision = ++usageRevision.current;
@@ -172,10 +188,10 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const [startedAt, setStartedAt] = useState(0);
   const [tick, setTick] = useState(0);
   useEffect(() => {
-    if (!busy) return;
+    if (!busy && !btwRunning) return;
     const timer = setInterval(() => setTick((value) => value + 1), 120);
     return () => clearInterval(timer);
-  }, [busy]);
+  }, [busy, btwRunning]);
   useEffect(() => {
     if (review || ask) return;
     options.mouseTracking?.(true);
@@ -184,16 +200,75 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const append = (role: ChatMessage['role'], content: string) => setMessages((items) => [...items, { role, content }]);
   const cancel = useCallback(() => {
     externalAbort.current = true;
+    btwController.current?.abort();
     operation.current?.abort();
-    if (!operation.current && !reviewActive.current) exit(2);
+    // 外部退出同样等待在途旁支请求收尾（用量落盘）后再退出，避免进程被挂起的请求拖住。
+    if (!operation.current && !reviewActive.current) void (async () => { await btwRun.current?.catch(() => {}); exit(2); })();
   }, [exit]);
   useEffect(() => {
     options.signal?.addEventListener('abort', cancel, { once: true });
     if (options.signal?.aborted) cancel();
     return () => options.signal?.removeEventListener('abort', cancel);
   }, [options.signal, cancel]);
+  // 旁支提问：独立于主操作并发运行；同一时间只允许一个，引用最近旁支问答。
+  const runBtw = (question: string): Promise<void> => {
+    const reply = options.btwReply;
+    if (!reply) { append('assistant', '当前宿主不支持旁支提问'); return Promise.resolve(); }
+    if (btwActive.current) { append('assistant', BTW_BUSY); return Promise.resolve(); }
+    if (externalAbort.current) return Promise.resolve();
+    const controller = new AbortController();
+    btwController.current = controller;
+    btwActive.current = true;
+    setBtwRunning(true);
+    setScrollUp(0);
+    append('user', `/btw ${question}`);
+    const settleTasks: Array<() => Promise<void>> = [];
+    const warnings = new Set<string>();
+    const progress: SessionProgress = (line, kind) => {
+      // 收尾期间仍接收用量告警；请求结束后的迟到提示丢弃。
+      if (btwActive.current && kind === 'warning') warnings.add(line);
+    };
+    const completion = (async () => {
+      try {
+        const answer = await reply(question, controller.signal, progress, settle => settleTasks.push(settle));
+        append('assistant', answer);
+      } catch (error) {
+        const cancelled = isSessionCancellation(controller.signal, error);
+        append('assistant', cancelled ? '旁支提问已取消' : `旁支提问失败：${errorMessage(error)}`);
+      } finally {
+        // 先等待用量收尾（期间告警仍可收集），再释放并发占用，最后刷新页头统计。
+        let usageFailed = false;
+        for (const settle of settleTasks.splice(0)) {
+          try { await settle(); }
+          catch { usageFailed = true; }
+        }
+        if (usageFailed) warnings.add('用量收尾失败，本次统计不完整');
+        for (const warning of warnings) append('assistant', warning);
+        btwActive.current = false;
+        if (btwController.current === controller) btwController.current = undefined;
+        setBtwRunning(false);
+        await refreshUsage().catch(() => {});
+      }
+    })();
+    const clear = () => { if (btwRun.current === completion) btwRun.current = undefined; };
+    btwRun.current = completion;
+    void completion.then(clear, clear);
+    return completion;
+  };
+  // 中止在途旁支请求并等待其收尾（用量落盘、告警显示）完成；切换会话或退出前调用。
+  const stopBtw = async () => {
+    btwController.current?.abort();
+    await btwRun.current?.catch(() => {});
+  };
   const submit = async (text: string) => {
     if (operation.current || reviewActive.current || askActive.current || externalAbort.current) return;
+    // 旁支提问不经过归档与主上下文：空闲时也直接走旁支通道。
+    const btwQuestion = parseBtwQuestion(text);
+    if (btwQuestion !== undefined) {
+      if (btwQuestion === '') append('assistant', BTW_USAGE);
+      else await runBtw(btwQuestion);
+      return;
+    }
     const controller = new AbortController();
     let activeController = controller;
     operation.current = controller;
@@ -271,9 +346,15 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       operation.current = undefined;
       setBusy(false);
       setActivity([]);
-      // Ink 只接收新建的安全异常；不传递原始堆栈、cause 或其他字段。
-      if (externalAbort.current) exit(failure ? new Error(saved ? safeError(failure) : '会话中断时发生错误') : 2);
-      else if (quitting) exit(0);
+      // 退出前等待在途旁支请求收尾，避免组件卸载后进程仍被挂起的模型请求拖住。
+      if (externalAbort.current) {
+        await stopBtw();
+        // Ink 只接收新建的安全异常；不传递原始堆栈、cause 或其他字段。
+        exit(failure ? new Error(saved ? safeError(failure) : '会话中断时发生错误') : 2);
+      } else if (quitting) {
+        await stopBtw();
+        exit(0);
+      }
     };
     try {
       let tokens: string[] = [];
@@ -308,6 +389,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
           return;
         }
         if (result.kind === 'clear' || result.kind === 'resume') {
+          // 切换会话前先中止在途旁支请求并等其收尾，避免旧会话问答落入新会话的界面与旁支历史。
+          await stopBtw();
           // 恢复读取不改变宿主状态；通过取消检查后同步切换 ID、修订、界面消息与宿主上下文。
           if (result.kind === 'resume') {
             result.activate();
@@ -390,16 +473,18 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       if (!reviewActive.current) await finalize();
     }
   };
-  // 把终端真实光标定位进输入框：空闲时显示在输入文本末尾，busy 或进入审核时隐藏。
+  // 把终端真实光标定位进输入框：空闲或执行中输入非空时显示在输入文本末尾，其余时候隐藏。
   // useCursor 要求在渲染期间调用（经 useInsertionEffect 在 commit 阶段传播）。
   const cursor = useCursor();
-  if (busy || review || ask || reviewActive.current) cursor.setCursorPosition(undefined);
+  // 空闲时光标在输入行；执行中输入非空时输入行回显可编辑内容，光标同样落在该行。
+  if ((busy && !input) || review || ask || reviewActive.current) cursor.setCursorPosition(undefined);
   else {
     // 显示宽度：CJK 等全角字符按 2 列计，近似值足够光标定位。
     // 光标 x 按光标前子串的显示宽度计算，与输入光标位置一致。
     const chars = [...safeText(input)];
     const textWidth = chars.slice(0, Math.min(caret, chars.length)).reduce((sum, ch) => sum + ((ch.codePointAt(0) ?? 0) > 0xFF ? 2 : 1), 0);
-    const x = Math.min(2 + textWidth, Math.max(0, width - 1));
+    // 执行中前缀为“⠋ > ”（4 列），空闲为“> ”（2 列）。
+    const x = Math.min((busy ? 4 : 2) + textWidth, Math.max(0, width - 1));
     // Ink 仅在末行有内容、输出不以换行结尾时需要补偿一行。
     const cursorOffset = viewport + inputHeight + hintHeight >= rows ? 1 : 0;
     const y = viewport + (inputHeight >= 3 ? 1 : 0) + cursorOffset;
@@ -416,7 +501,10 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       return;
     }
     if (key.ctrl && value === 'c') {
-      if (operation.current) operation.current.abort();
+      // 旁支请求优先取消；主操作继续进行，再次 Ctrl+C 才中断主操作。
+      const btw = btwController.current;
+      if (btw && !btw.signal.aborted) btw.abort();
+      else if (operation.current) operation.current.abort();
       else if (pickerRef.current) updatePicker(undefined);
       else append('assistant', '使用 /exit 退出会话');
       return;
@@ -456,13 +544,22 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       scrollBy(key.upArrow ? 1 : -1);
       return;
     }
-    if (!idle) return;
     if (key.return) {
       const text = inputRef.current.trim();
       updateHintIndex(0);
       updateInput('');
-      if (text) void submit(text);
-    } else if (key.upArrow || key.downArrow) {
+      if (!text) return;
+      if (idle) { void submit(text); return; }
+      // 执行中仅 /btw 可插话，其他输入丢弃。
+      const question = parseBtwQuestion(text);
+      if (question === undefined) return;
+      if (question === '') { append('assistant', BTW_USAGE); return; }
+      void runBtw(question);
+      return;
+    }
+    // 执行中提示列表隐藏，禁用 Tab 补全；其余编辑按键保持可用。
+    if (key.tab && !idle) return;
+    if (key.upArrow || key.downArrow) {
       const matches = matchCommands(inputRef.current);
       updateHintIndex((hintIndexRef.current + (key.upArrow ? -1 : 1) + matches.length) % matches.length);
     } else if (key.leftArrow || key.rightArrow) {
@@ -518,13 +615,14 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
           : m.reportLines ? <Box key={i} flexDirection="column">
             {m.reportLines.map(({ text, truncate }, index) => <Text key={index} wrap={truncate ? 'truncate-end' : 'wrap'}>{safeText(text).replace(/\n/g, '\\n')}</Text>)}
           </Box> : <Text key={i}>{safeText(m.content)}</Text>)}
+        {btwRunning && !busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 旁支提问进行中</Text>}
         {busy && activity.map((line, i) => <Text key={`activity-${i}`} color="gray" wrap="truncate-end">  {safeText(line)}</Text>)}
       </Box>
       {thumb > 0 && <Box position="absolute" left={fullWidth - 1} top={thumbStart} flexDirection="column">
         {Array.from({ length: thumb }, (_, i) => <Text key={i} color="gray">{thumbChar(i, thumb)}</Text>)}
       </Box>}
     </Box>
-    <Box width={width} borderStyle="single" borderColor="white" borderLeft={false} borderRight={false} borderTop={inputHeight >= 3} borderBottom={inputHeight >= 2} flexShrink={0}><Text wrap="truncate-start">{busy ? `${SPINNER[tick % SPINNER.length]} 执行中 ${Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s，Ctrl+C 中断并等待清理` : `> ${safeText(input)}`}</Text></Box>
+    <Box width={width} borderStyle="single" borderColor="white" borderLeft={false} borderRight={false} borderTop={inputHeight >= 3} borderBottom={inputHeight >= 2} flexShrink={0}><Text wrap="truncate-start">{busy ? (input ? `${SPINNER[tick % SPINNER.length]} > ${safeText(input)}` : `${SPINNER[tick % SPINNER.length]} 执行中 ${Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s，Ctrl+C 中断并等待清理`) : `> ${safeText(input)}`}</Text></Box>
     {hintHeight > 0 && picker && <Box width={width} flexDirection="column" flexShrink={0}>
       <Text bold wrap="truncate-end">{picker.title}</Text>
       {pickerWindow.map(({ item, index }) => <Text key={item.id} bold={index === picker.index}

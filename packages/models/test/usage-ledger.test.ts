@@ -48,6 +48,14 @@ describe('账本持久化和汇总', () => {
     expect(new Set(ids).size).toBe(101);
   }));
 
+  it('接受 btw 旁支提问命令并按命令单独分组', async () => withHome(async (home, project) => {
+    await createUsageObserver({ ...options, home, project, sessionId: 's', command: 'btw' })(attempt);
+    const report = await readUsage({ home, project, sessionId: 's' });
+    expect(report.incomplete).toBe(false);
+    expect(report.total.calls).toBe(1);
+    expect(report.byCommand.btw?.calls).toBe(1);
+  }));
+
   it('损坏、错误版本、缺字段及临时文件均产生诊断且不丢弃有效事件', async () => withHome(async (home, project) => {
     await createUsageObserver({ ...options, home, project })(attempt);
     const { directory } = await projectUsageLocation(project, home);

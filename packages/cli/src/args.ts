@@ -27,7 +27,8 @@ export const HELP = `Crosscheck 本地验收 CLI（Node >=22.12）
   crosscheck impact [--since <commit>] [--json] [--project <目录>]
   crosscheck --help
 init、profile、reqs、plan、review 仅在交互会话中可用：进入会话后使用 /init、/profile、/reqs、/plan、/review。
-会话支持 /init /profile /reqs /plan /review /run /report /impact /status /usage /sessions /resume /help /clear /exit；输入以 / 开头时显示命令提示，Tab 补全所选命令；命令失败显示退出码但不结束会话。
+会话支持 /init /profile /reqs /plan /review /run /report /impact /btw /status /usage /sessions /resume /help /clear /exit；输入以 / 开头时显示命令提示，Tab 补全所选命令；命令失败显示退出码但不结束会话。
+/btw <问题> 基于当前对话追问一次：问答不进入主上下文与会话存档，执行中也可提交且不中断主操作；Ctrl+C 优先取消旁支提问。
 /sessions 列出启动项目的历史会话；/resume <UUID> 恢复指定会话，无参数时交互选择会话（↑/↓ 选择，Enter 恢复，Esc 取消），不自动恢复。
 /usage 查看启动项目累计；/usage --session [UUID] 查询当前或指定会话。/clear 开启新会话，不删除旧会话或用量记录。
 会话聊天会在发送与保存前脱敏，可能改变文字含义；脱敏不保证覆盖所有秘密。

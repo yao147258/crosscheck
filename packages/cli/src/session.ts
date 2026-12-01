@@ -49,6 +49,7 @@ export const sessionSlashCommands = [
   { name: 'run', description: '执行已确认用例' },
   { name: 'report', description: '离线重建运行报告' },
   { name: 'impact', description: '只读分析当前磁盘相对 Git 基线的影响' },
+  { name: 'btw', description: '旁支提问：基于当前对话回答且不进入历史，执行中也可用' },
   { name: 'status', description: '查看项目阶段、待审核任务与最近测试' },
   { name: 'usage', description: '查看启动项目或指定会话的模型用量' },
   { name: 'sessions', description: '列出启动项目的历史会话' },
@@ -61,6 +62,8 @@ export const sessionSlashCommands = [
 type SessionState = { currentId: string; project: string; revision?: number; readonly?: boolean;
   /** 宿主持有的有效模型上下文：压缩摘要与按开始修订号标记的消息对。 */
   context: { summary?: string; turns: ContextTurn[] };
+  /** 旁支问答历史：仅内存保留最近若干轮，供后续 /btw 引用；不进入主上下文与会话存档。 */
+  btwHistory?: BtwExchange[];
   /** 最近一次成功登记的 chat begin 修订号，commitChat 用它给消息对打标。 */
   lastChatBegin?: number;
   /** 挂起压缩：本轮压缩已成功但尚未持久化，等 finish 成功追加 end 记录后由宿主提交。 */
@@ -203,7 +206,7 @@ export function createDispatcher(deps: CommandDependencies, session?: SessionSta
         if (snapshot.revision === 0) return { kind: 'log', code: 3, lines: ['无法恢复：会话没有有效记录', ...snapshot.diagnostics] };
         return { kind: 'resume', messages: restoredMessages(snapshot), activate: () => {
           Object.assign(session, { currentId: snapshot.id, revision: snapshot.revision, readonly: snapshot.readonly,
-            context: { summary: snapshot.effective.summary ?? undefined, turns: snapshot.effective.turns }, lastChatBegin: undefined, pendingCompaction: undefined });
+            context: { summary: snapshot.effective.summary ?? undefined, turns: snapshot.effective.turns }, btwHistory: [], lastChatBegin: undefined, pendingCompaction: undefined });
         } };
       }
       const items = await store.list();
@@ -319,6 +322,33 @@ export function createDispatcher(deps: CommandDependencies, session?: SessionSta
 
 type SessionChatContext = { summary?: string; turns: ContextTurn[] };
 
+/** 旁支问答：仅在内存保留，供后续 /btw 引用，不进入主上下文与会话存档。 */
+export interface BtwExchange { question: string; answer: string }
+/** 后续 /btw 引用的最近旁支问答上限。 */
+export const BTW_HISTORY_LIMIT = 20;
+
+/** 追加一条旁支问答，只保留最近 BTW_HISTORY_LIMIT 条（淘汰最旧）。 */
+export function appendBtwExchange(history: readonly BtwExchange[], exchange: BtwExchange): BtwExchange[] {
+  return [...history, exchange].slice(-BTW_HISTORY_LIMIT);
+}
+
+/** 把旁支问答展开为消息对；begin 标记 0，压缩覆盖主对话时一并丢弃。 */
+export function btwTurns(history: readonly BtwExchange[]): ContextTurn[] {
+  return history.flatMap(exchange => [
+    { role: 'user' as const, content: exchange.question, begin: 0 },
+    { role: 'assistant' as const, content: exchange.answer, begin: 0 },
+  ]);
+}
+
+/** 旁支提问：基于主对话与最近旁支问答回答一次；不持久化，返回规范化问题与脱敏回答供调用方维护历史。 */
+export async function btwReply(project: string, context: SessionChatContext, history: readonly BtwExchange[], text: string, snapshot: string | undefined,
+  deps: CommandDependencies, signal: AbortSignal): Promise<BtwExchange> {
+  let question = text;
+  const answer = await generateChatReply(project, { summary: context.summary, turns: [...context.turns, ...btwTurns(history)] }, text, snapshot,
+    deps, signal, false, undefined, undefined, 'btw', normalized => { question = normalized; });
+  return { question, answer };
+}
+
 export function chatReply(project: string, history: ChatMessage[], text: string, deps: CommandDependencies, signal: AbortSignal): Promise<string> {
   // 一次性调用没有会话持久化：无快照、无压缩提交，仅发送调用方给定的历史。
   // begin 用升序假修订号：触发压缩时按 begin 过滤被覆盖轮次，恰好保留最近的轮次。
@@ -355,15 +385,21 @@ async function generateChatReply(
   deps: CommandDependencies, signal: AbortSignal, normalizeInHost: boolean,
   configSnapshot?: UserModelConfig,
   suspendCompaction?: (coversTo: number, summary: string) => void,
+  command: 'chat' | 'btw' = 'chat',
+  /** 回报本轮输入的实际发送形态（脱敏后），供旁支提问保存规范化问题。 */
+  onNormalizeInput?: (text: string) => void,
 ): Promise<string> {
   const artifacts = new ArtifactStore(project);
   reportProgress('读取模型配置');
   const modelContext = await loadModelContext(artifacts, deps, configSnapshot);
   const { config, redactor } = modelContext;
   signal.throwIfAborted();
+  // 旁支提问与一次性调用没有宿主规范化边界，问题按发送口径脱敏后再回报。
+  onNormalizeInput?.(normalizeInHost ? text : redactor.displayText(text));
   // 不再在系统提示注入项目摘要；四项统计已随 begin 快照持久化并附着在用户消息上。
   // 同时保护仍在内存、已恢复的上下文和本轮输入；拒绝调用，不改写任一份已规范化的消息。
-  const secretHit = [...context.turns.map(turn => turn.content), ...(context.summary ? [context.summary] : []), text]
+  // 一次性/旁支调用走脱敏后继续的路径，不做整轮拒绝，无需扫描。
+  const secretHit = normalizeInHost && [...context.turns.map(turn => turn.content), ...(context.summary ? [context.summary] : []), text]
     .some(content => redactor.containsKnownSecret(content));
   if (normalizeInHost && secretHit) {
     throw new Error('聊天历史命中当前配置密钥，未调用模型。原历史未修改；请使用 /clear 开始新会话。');
@@ -399,7 +435,7 @@ async function generateChatReply(
     openai: (settings: Parameters<typeof builtinFactories.openai>[0]) => (factories?.openai ?? builtinFactories.openai)({ ...settings, fetch: requestFetch }),
   } } };
   const models = resolveModels(config, 'planner', modelDeps, () => {});
-  const observer = createCommandUsageObserver(project, 'chat', 'planner', config.pricing, deps, line => console.warn(line));
+  const observer = createCommandUsageObserver(project, command, 'planner', config.pricing, deps, line => console.warn(line));
   const scope = deps.usageObservationScope ?? createUsageObservationScope();
   try {
     // 输入估算达到候选窗口 80% 时先压缩再发送；持久化提交延迟到宿主 finish 时序，压缩结果仅在本次请求内先生效。
@@ -466,7 +502,8 @@ async function generateChatReply(
     }) });
     return normalizeInHost ? result.value : redactor.displayText(result.value);
   } catch (error) {
-    if (normalizeInHost) throw error;
+    // 取消必须保留原始身份：调用方（旁支提问）据此区分“已取消”与真实失败。
+    if (normalizeInHost || isSessionCancellation(signal, error)) throw error;
     throw new Error(redactor.displayText(error instanceof Error ? error.message : '模型调用失败'));
   }
   finally { if (!deps.usageObservationScope) await scope.flush(); }
@@ -535,7 +572,7 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
     log('交互会话需要交互式终端（stdin 与 stdout 都必须是 TTY）');
     return 2;
   }
-  const state: SessionState = { currentId: randomUUID(), project: await realpath(args.project), revision: 0, context: { turns: [] } };
+  const state: SessionState = { currentId: randomUUID(), project: await realpath(args.project), revision: 0, context: { turns: [] }, btwHistory: [] };
   const store = new SessionStore(state.project, deps.userConfigHome);
   const usage = sessionUsage(state, deps);
   const chatConfigs: ChatConfigSnapshots = new WeakMap();
@@ -565,7 +602,7 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
     registerAsk: (handler) => { askSlot.current = handler; },
     persistence: createPersistence(state, store, deps, chatConfigs),
     commitChat,
-    resetSession: () => { Object.assign(state, { currentId: randomUUID(), revision: 0, readonly: false, context: { turns: [] }, lastChatBegin: undefined, pendingCompaction: undefined }); },
+    resetSession: () => { Object.assign(state, { currentId: randomUUID(), revision: 0, readonly: false, context: { turns: [] }, btwHistory: [], lastChatBegin: undefined, pendingCompaction: undefined }); },
     loadSessionUsage: async () => {
       const id = state.currentId;
       const report = await usage.read(id);
@@ -597,6 +634,35 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
         if (configSnapshot && 'error' in configSnapshot) throw configSnapshot.error;
         return await withProgress(onProgress, () => generateChatReply(state.project, state.context, text, snapshot,
           { ...chatDeps, usageObservationScope: scope }, operationSignal, true, configSnapshot?.config, suspendCompaction));
+      } finally { if (!scope) await markMissing(); }
+    },
+    // 旁支提问：与主对话共享用量与脱敏边界，但不写存档、不改主上下文；历史仅在本进程内存中维护。
+    btwReply: async (text, operationSignal, onProgress, registerSettle) => {
+      const id = state.currentId;
+      // 提问时的会话上下文与旁支历史在入口同步快照：读取快照期间的等待不得混入后续轮次。
+      const sessionContext = { summary: state.context.summary, turns: [...state.context.turns] };
+      const history = [...(state.btwHistory ?? [])];
+      let missing = false;
+      const btwDeps = withSessionUsageContext(deps, id, line => {
+        missing = true;
+        if (onProgress) onProgress(line, 'warning');
+        else console.warn(line);
+      });
+      const scope = registerSettle ? createUsageObservationScope() : undefined;
+      const markMissing = async () => { if (missing) await usage.markMissing(state.project, id); };
+      if (scope) registerSettle?.(async () => { await scope.flush(); await markMissing(); });
+      try {
+        // 快照在提问时读取一次，附着在本轮旁支提问上，不代表后续状态。
+        const artifacts = new ArtifactStore(state.project);
+        const summary = await loadHomeSummary({ artifacts, approvals: await Approvals.load(artifacts) });
+        operationSignal.throwIfAborted();
+        const stored = await withProgress(onProgress, () => btwReply(state.project, sessionContext, history, text,
+          JSON.stringify(summary), { ...btwDeps, usageObservationScope: scope }, operationSignal));
+        operationSignal.throwIfAborted();
+        // 防御性检查：会话已切换时不把旁支问答写入新会话的记忆。
+        if (state.currentId !== id) throw new Error('会话已切换，旁支回答已丢弃');
+        state.btwHistory = appendBtwExchange(state.btwHistory ?? [], stored);
+        return stored.answer;
       } finally { if (!scope) await markMissing(); }
     },
     // SGR 鼠标上报：会话界面据此响应滚轮翻看历史。

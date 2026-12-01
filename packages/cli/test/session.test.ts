@@ -574,7 +574,8 @@ it('无历史会话时 /resume 交互选择降级为提示', async () => {
 });
 
 it('会话命令清单覆盖全部斜杠命令且带描述', () => {
-  expect(sessionSlashCommands.map((command) => command.name)).toEqual(['init', 'profile', 'reqs', 'plan', 'review', 'run', 'report', 'impact', 'status', 'usage', 'sessions', 'resume', 'help', 'clear', 'exit']);
+  expect(sessionSlashCommands.map((command) => command.name)).toEqual(['init', 'profile', 'reqs', 'plan', 'review', 'run', 'report', 'impact', 'btw', 'status', 'usage', 'sessions', 'resume', 'help', 'clear', 'exit']);
+  expect(sessionSlashCommands.find((command) => command.name === 'btw')?.description).toContain('旁支');
   expect(sessionSlashCommands.find((command) => command.name === 'init')?.description).toContain('笔记');
   expect(sessionSlashCommands.find((command) => command.name === 'profile')?.description).toContain('画像');
   expect(sessionSlashCommands.find((command) => command.name === 'review')?.description).toContain('笔记');
