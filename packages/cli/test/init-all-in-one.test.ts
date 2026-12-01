@@ -60,7 +60,7 @@ async function project(steps = script()) {
   const init = (extra: Partial<CommandDependencies> = {}, signal?: AbortSignal, flags: string[] = []) => cliMain(['init', '--project', root, ...flags], {
     dependencies: { ...deps, ...extra }, signal, log: (line) => lines.push(line),
   });
-  const reqs = (extractor: ReturnType<typeof scriptedModel>) => cliMain(['reqs', '--project', root, '--module', 'M'], {
+  const reqs = (extractor: ReturnType<typeof scriptedModel>) => cliMain(['reqs', 'M', '--project', root], {
     dependencies: { ...deps, modelOptions: { ...deps.modelOptions, factories: { openai: () => extractor } } }, log: (line) => lines.push(line),
   });
   return { root, artifacts, deps, lines, init, reqs, model };
@@ -92,7 +92,7 @@ it.each(['登记成功', '忽略文件', '目录混有忽略文件', '扫描后�
   expect((await Approvals.load(artifacts)).record('notes', 'project')?.by).toBe('auto');
   expect(JSON.stringify(model.doGenerateCalls[0]!.prompt)).not.toContain(doc.excerpt);
   if (kind === '扫描后新增' || kind === '目录扫描后新增') await writeFile(path.join(root, 'docs/hidden.md'), '不可发送');
-  const extractor = scriptedModel([{ toolCalls: [{ name: 'finish', input: [{ id: 'M-AC-1', text: doc.excerpt, source: doc }] }] }]);
+  const extractor = scriptedModel([{ toolCalls: [{ name: 'finish', input: { modules: [{ module: 'M', clauses: [{ id: 'M-AC-1', text: doc.excerpt, source: doc }] }] } }] }]);
   expect(await reqs(extractor)).toBe(kind === '登记成功' ? 0 : 2);
   if (kind === '登记成功') expect(JSON.stringify(extractor.doGenerateCalls[0]!.prompt)).toContain(doc.excerpt);
   else {

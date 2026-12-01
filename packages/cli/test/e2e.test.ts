@@ -152,8 +152,8 @@ it('完成case恢复不重放，输入变化/筛选未知与空交集不全绿',
   expect((await launch(s, 'pass', ['--resume', saved.id])).code).toBe(0); expect(s.counts().actions).toBe(1);
   await s.artifacts.saveClauses('M', [{ ...s.clause, text: '变化' }]); s.approvals.approve('clause', s.clause.id, { ...s.clause, text: '变化' }, '人工'); await s.approvals.save(s.artifacts);
   expect((await launch(s, 'pass', ['--resume', saved.id])).code).toBe(2); expect(s.counts().actions).toBe(1);
-  expect((await launch(s, 'pass', ['--module', 'unknown'])).code).toBe(2);
-  expect((await launch(s, 'pass', ['--module', 'M', '--case', 'N-TC-9'])).code).toBe(2);
+  expect((await launch(s, 'pass', ['unknown'])).code).toBe(2);
+  expect((await launch(s, 'pass', ['M', '--case', 'N-TC-9'])).code).toBe(2);
   const fresh = await launch(s); expect(fresh.code).toBe(2); expect(s.counts().actions).toBe(1);
   const ids = await s.artifacts.list('runs');
   const newest = ids.sort().at(-1)!; const current = JSON.parse((await s.artifacts.readBytes(`runs/${newest}/results.json`))!.toString());
@@ -212,7 +212,7 @@ it('init 内审核画像 → reqs → plan → review → run 全链路', async 
     }),
     finish({ 'data-model.yaml': { version: 1, queries: {} }, 'fixtures.yaml': { version: 1, fixtures: {} } }),
     finish({ 'guardrails.yaml': { allowedHosts: [new URL(base).host] } }),
-    finish([{ id: 'M-AC-1', text: '下单接口返回 ok', source: { file: '需求.md', line: 1, excerpt: '下单接口返回 ok' } }]),
+    finish({ modules: [{ module: 'M', clauses: [{ id: 'M-AC-1', text: '下单接口返回 ok', source: { file: '需求.md', line: 1, excerpt: '下单接口返回 ok' } }] }] }),
   ]);
   const planner = scriptedModel([finish([{ id: 'M-TC-1', covers: ['M-AC-1'], fixtures: [], actor: 'guest', steps: ['POST /api/action', 'GET /item'], expectations: ['E1', 'E2'].map((id) => ({ id, text: '返回真实ok', evidence: ['network'] })) }])]);
   const dependencies = {
@@ -225,7 +225,7 @@ it('init 内审核画像 → reqs → plan → review → run 全链路', async 
       if (options.view === 'profile') {
         expect(options.only).toEqual(['environments.yaml', 'auth.yaml', 'data-model.yaml', 'fixtures.yaml', 'guardrails.yaml']);
         const pendingLogs: string[] = [];
-        expect(await cliMain(['plan', '--module', 'M', '--project', root], { dependencies, log: (line) => pendingLogs.push(line) })).toBe(2);
+        expect(await cliMain(['plan', 'M', '--project', root], { dependencies, log: (line) => pendingLogs.push(line) })).toBe(2);
         expect(pendingLogs.join('\n')).toContain('系统画像尚未全部确认');
         for (const row of (await loadProfileOverview(session, options.only)).rows) await approveProfileFile(session, row.name);
       }
@@ -244,16 +244,16 @@ it('init 内审核画像 → reqs → plan → review → run 全链路', async 
   for (const name of Object.keys(await loadProfile(artifacts))) {
     expect(approvals.record('profile', name)?.by).toBe(['api-catalog.yaml', 'pages.yaml'].includes(name) ? 'auto' : '流程测试');
   }
-  expect(await command(['reqs', '--module', 'M'])).toBe(0);
-  expect(await command(['plan', '--module', 'M'])).toBe(2);
+  expect(await command(['reqs', 'M'])).toBe(0);
+  expect(await command(['plan', 'M'])).toBe(2);
   expect(logs.join('\n')).toContain('没有已确认且 active 的条款');
   await expect(artifacts.listModules('cases')).resolves.toEqual([]);
-  expect(await command(['review', 'clauses', '--module', 'M'])).toBe(0);
-  expect(await command(['plan', '--module', 'M'])).toBe(0);
+  expect(await command(['review', 'clauses', 'M'])).toBe(0);
+  expect(await command(['plan', 'M'])).toBe(0);
   const env = { ...process.env, USERPROFILE: userHome, HOME: userHome, CROSSCHECK_TEST_MODE: 'pass', CROSSCHECK_TEST_BASE: base };
   await expect(exec(runtime, [harness, 'run', '--project', root], { env, timeout: 20000 })).rejects.toMatchObject({ code: 2 });
   expect(actions).toBe(0);
-  expect(await command(['review', 'cases', '--module', 'M'])).toBe(0);
+  expect(await command(['review', 'cases', 'M'])).toBe(0);
   const out = await exec(runtime, [harness, 'run', '--project', root], { env, timeout: 20000 });
   expect(out.stdout).toContain('PASS');
   const runIds = (await artifacts.list('runs')).sort();
