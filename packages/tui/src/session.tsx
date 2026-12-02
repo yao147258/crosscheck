@@ -1,6 +1,6 @@
 import type { ProfileFile, UserEnvironmentInput } from '@crosscheck/core';
 import type { ToolCallCategory, ToolCallDisplay } from '@crosscheck/models';
-import { Box, Static, Text, render, useApp, useBoxMetrics, useCursor, useInput, useWindowSize, type DOMElement } from 'ink';
+import { Box, Static, Text, render, useApp, useBoxMetrics, useCursor, useInput, useStdout, useWindowSize, type DOMElement } from 'ink';
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App } from './app';
 import type { ReviewEnv } from './context';
@@ -237,8 +237,11 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     if (pending.length) setStream((items) => [...items, ...pending]);
   };
   const closePanel = () => { updatePanel(undefined); setPanelScrollUp(0); flushQueue(); };
-  // 清屏由 Task 3 实现；本任务先提供仅重置静态流的版本。
-  const resetStream = (items: StreamItem[]) => {
+  const { write } = useStdout();
+  // /clear 与 /resume 真清屏：擦除可视区与回滚缓冲区后从空白屏幕重开静态流；
+  // 换 key 重挂 <Static> 重置其内部已渲染索引，让新列表全部重新打印。
+  const clearScreen = (items: StreamItem[]) => {
+    write('\u001b[2J\u001b[3J\u001b[H');
     queueRef.current = [];
     setStream(items);
     setStreamEpoch((epoch) => epoch + 1);
@@ -565,8 +568,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
           // 旁支面板随会话切换关闭并清空，旧会话问答不落入新会话界面。
           updatePanel(undefined);
           setBtwMessages([]);
-          // /clear 与 /resume 重置静态流（Task 3 在此基础上加真清屏转义）。
-          resetStream([{ kind: 'header' }, ...(result.kind === 'resume'
+          // /clear 与 /resume 真清屏后从空白屏幕重开静态流。
+          clearScreen([{ kind: 'header' }, ...(result.kind === 'resume'
             ? result.messages.map((m): StreamItem => ({ kind: 'message', role: m.role, content: m.content }))
             : [{ kind: 'message' as const, role: 'assistant' as const, content: '已清空对话历史' }])]);
           // 输入历史随会话切换清空，避免在新会话里回填旧会话的输入。

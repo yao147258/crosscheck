@@ -1617,6 +1617,24 @@ it('clear 指令清空对话消息与模型历史', async () => {
   expect(chatReply.mock.calls[1]?.[0]).toBe('第二句');
 });
 
+it('/clear 清屏并重置静态流，旧内容不重放', async () => {
+  const runSlashCommand = vi.fn(async (tokens: string[]) => tokens[0] === 'clear' ? { kind: 'clear' as const } : { kind: 'log' as const, code: 0, lines: [] });
+  const ui = renderInteractive(<SessionApp options={{ ...longReply(5), runSlashCommand }} />);
+  try {
+    await mounted();
+    ui.stdin.write('你好'); ui.stdin.write(KEYS.enter);
+    await waitFor(() => ui.writes().includes('回复行4'));
+    const before = ui.writes();
+    ui.stdin.write('/clear'); ui.stdin.write(KEYS.enter);
+    await waitFor(() => ui.writes().includes('已清空对话历史'));
+    const after = ui.writes().slice(before.length);
+    // 清屏序列 + 新静态流从空白屏幕开始，不重放旧内容。
+    expect(after).toContain('\u001b[2J\u001b[3J');
+    expect(after).not.toContain('回复行0');
+    expect(after).toContain('已清空对话历史');
+  } finally { ui.unmount(); }
+});
+
 const pickerItems = [
   { id: '11111111-1111-4111-8111-111111111111', label: '时间一 预览一' },
   { id: '22222222-2222-4222-8222-222222222222', label: '时间二 预览二', badge: '当前', current: true },
