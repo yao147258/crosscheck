@@ -163,6 +163,49 @@ it('鼠标滚轮翻看历史且不写入输入框', async () => {
   expect(frame(ui)).not.toContain('[<');
 });
 
+it('点击滚动条轨道跳转到对应位置', async () => {
+  const ui = render(<SessionApp options={longReply(30)} />);
+  resize(ui, 8);
+  ui.stdin.write('你好'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('回复行29'));
+  // 最右列（x=100）顶部（y=1）为轨道，点击后滑块顶部对齐点击处并跳到最旧内容。
+  ui.stdin.write('\u001b[<0;100;1M');
+  ui.stdin.write('\u001b[<0;100;1m');
+  await waitFor(() => frame(ui).split('\n')[0]!.startsWith('  ____ ____'));
+  expect(frame(ui)).not.toContain('[<');
+});
+
+it('拖动滚动条滑块跟随鼠标移动，释放后停止', async () => {
+  const ui = render(<SessionApp options={longReply(30)} />);
+  resize(ui, 8);
+  ui.stdin.write('你好'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('回复行29'));
+  // 初始滑块贴底（y=5），按住后向上拖到顶部（y=1）。
+  ui.stdin.write('\u001b[<0;100;5M');
+  ui.stdin.write('\u001b[<32;100;1M');
+  await waitFor(() => frame(ui).split('\n')[0]!.startsWith('  ____ ____'));
+  ui.stdin.write('\u001b[<0;100;1m');
+  // 释放后继续上报拖动不再改变视图，鼠标坐标也不进入输入框。
+  const before = frame(ui);
+  ui.stdin.write('\u001b[<32;100;5M');
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(frame(ui)).toBe(before);
+  expect(frame(ui)).not.toContain('[<');
+});
+
+it('拖动滑块移出消息视口时收敛到边界', async () => {
+  const ui = render(<SessionApp options={longReply(30)} />);
+  resize(ui, 8);
+  ui.stdin.write('你好'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('回复行29'));
+  for (let i = 0; i < 10; i++) ui.stdin.write(KEYS.pageUp);
+  await waitFor(() => frame(ui).split('\n')[0]!.startsWith('  ____ ____'));
+  // 滑块在顶部（y=1）；向下拖到输入框区域（y=8）应贴底，而不是停在视口边缘。
+  ui.stdin.write('\u001b[<0;100;1M');
+  ui.stdin.write('\u001b[<32;100;8M');
+  await waitFor(() => frame(ui).includes('回复行29'));
+});
+
 it('执行中实时显示模型与工具提示，并允许翻看历史', async () => {
   const release = deferred<void>(), entered = deferred<void>();
   const runSlashCommand = vi.fn(async (_tokens: string[], _signal: AbortSignal, onProgress?: (text: string) => void) => {
@@ -201,16 +244,16 @@ it('内容超出视口时右侧显示滚动条，未超出时不显示', async (
   expect(frame(ui)).not.toMatch(/[╻┃╹]/);
   ui.stdin.write('你好'); ui.stdin.write(KEYS.enter);
   await waitFor(() => frame(ui).includes('回复行29'));
-  // 滑块贴最右列、两端圆角，不画轨道竖线。
+  // 滑块贴最右列、两端圆角，滑块以外的行绘制轨道竖线。
   const bottom = frame(ui).split('\n').slice(0, -3);
   expect(bottom.at(-1)?.trimEnd()).toMatch(/[┃╹]$/);
   expect(displayWidth(bottom.at(-1)!)).toBe(100);
-  expect(bottom[0]?.trimEnd()).not.toMatch(/[│╻┃╹]$/);
+  expect(bottom[0]?.trimEnd()).toMatch(/│$/);
   ui.stdin.write(KEYS.pageUp); ui.stdin.write(KEYS.pageUp); ui.stdin.write(KEYS.pageUp); ui.stdin.write(KEYS.pageUp); ui.stdin.write(KEYS.pageUp); ui.stdin.write(KEYS.pageUp);
   await waitFor(() => frame(ui).includes('AI Agent Command Line Client'));
   const top = frame(ui).split('\n').slice(0, -3);
   expect(top[0]?.trimEnd()).toMatch(/[┃╻]$/);
-  expect(top.at(-1)?.trimEnd()).not.toMatch(/[│╻┃╹]$/);
+  expect(top.at(-1)?.trimEnd()).toMatch(/│$/);
 });
 
 it('末行不写入终端最后一列，避免 Windows 控制台自动换行导致整屏上滚', async () => {
