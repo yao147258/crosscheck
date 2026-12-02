@@ -696,7 +696,5 @@ export async function sessionCommand(args: CliArgs, log: (s: string) => void, de
         return stored.answer;
       } finally { if (!scope) await markMissing(); }
     },
-    // SGR 鼠标上报：1002 除按下/释放外还上报按住拖动，会话界面据此拖动滚动条翻看历史。
-    mouseTracking: (enabled) => { process.stdout.write(enabled ? '\u001b[?1002h\u001b[?1006h' : '\u001b[?1002l\u001b[?1006l'); },
   }));
 }

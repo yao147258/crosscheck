@@ -34,7 +34,7 @@ it('重新启动交互宿主后只读恢复历史和原用量 ID，下一轮继�
       session: { isTTY: true },
       modelOptions: { factories: { openai: () => model } },
     });
-    const ui = render(<SessionApp options={{ ...launch.mock.lastCall![0], mouseTracking: undefined }} />);
+    const ui = render(<SessionApp options={{ ...launch.mock.lastCall![0] }} />);
     Object.defineProperty(ui.stdout, 'rows', { value: 60 });
     ui.stdout.emit('resize');
     const frame = () => ui.lastFrame() ?? '';
@@ -68,6 +68,8 @@ it('重新启动交互宿主后只读恢复历史和原用量 ID，下一轮继�
   expect(second.id()).toBe(originalId);
   expect(loadStatus).toHaveBeenCalledTimes(1);
   expect(second.frame()).toContain('第一轮回答');
+  // /resume 同样真清屏：清屏序列已写入 stdout。
+  expect(second.ui.frames.join('')).toContain('\u001b[2J\u001b[3J');
   expect(second.frame()).toContain('/status');
   expect(afterRestart.doGenerateCalls).toHaveLength(0);
   expect(await store.load(originalId)).toEqual(original);
