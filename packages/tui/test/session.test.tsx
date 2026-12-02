@@ -14,7 +14,7 @@ import { FIXED_CHAT_SYSTEM } from '../../cli/src/chat-context';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { ReviewSession } from '../src/io/session';
-import { SessionApp, type ChatMessage, type RunSessionOptions } from '../src/session';
+import { SessionApp, isSlashCommandInput, type ChatMessage, type RunSessionOptions } from '../src/session';
 import { cleanupProjects, clause, createProject, PROFILE_FILES_CONTENT } from './fixture';
 import { deferred, KEYS, renderInteractive, terminalSnapshot, waitFor } from './helpers';
 
@@ -464,6 +464,17 @@ const completionOptions = (overrides?: Partial<RunSessionOptions>): RunSessionOp
 // ink 的 useInput 在挂载后才订阅 stdin，首次写入前需让事件循环先转一圈。
 const mounted = () => new Promise<void>((resolve) => setTimeout(resolve, 50));
 
+it('斜杠输入仅在命令名完整匹配时判为有效指令', () => {
+  expect(isSlashCommandInput('/reqs', completionCommands)).toBe(true);
+  expect(isSlashCommandInput('/reqs --module M', completionCommands)).toBe(true);
+  expect(isSlashCommandInput('/reqs ', completionCommands)).toBe(true);
+  expect(isSlashCommandInput('/res', completionCommands)).toBe(false);
+  expect(isSlashCommandInput('/unknown', completionCommands)).toBe(false);
+  expect(isSlashCommandInput('reqs', completionCommands)).toBe(false);
+  expect(isSlashCommandInput('', completionCommands)).toBe(false);
+  expect(isSlashCommandInput('/reqs', undefined)).toBe(false);
+});
+
 it('输入斜杠前缀时在输入框下方显示匹配命令与描述', async () => {
   const ui = render(<SessionApp options={completionOptions()} />);
   await mounted();
@@ -477,6 +488,32 @@ it('输入斜杠前缀时在输入框下方显示匹配命令与描述', async (
   const lines = frame(ui).split('\n');
   // 提示列表位于输入框下方。
   expect(lines.findIndex(line => line.includes('/reqs'))).toBeGreaterThan(lines.findIndex(line => line.includes('> /r')));
+});
+
+it.skipIf(process.env.FORCE_COLOR !== '3')('斜杠提示列表的命令名显示为黄色且说明保持灰色', async () => {
+  const ui = render(<SessionApp options={completionOptions()} />);
+  await mounted();
+  ui.stdin.write('/');
+  // 着色后命令名与说明之间夹有 ANSI 序列，等待条件只匹配说明文字。
+  await waitFor(() => frame(ui).includes('退出会话'));
+  const line = frame(ui).split('\n').find((item) => item.includes('/exit')) ?? '';
+  // 命令名使用 ANSI 33（黄色），说明文字保持 ANSI 90（灰色）。
+  expect(line).toMatch(/\x1b\[33m\/exit/);
+  expect(line).toMatch(/\x1b\[90m 退出会话/);
+});
+
+it.skipIf(process.env.FORCE_COLOR !== '3')('输入完整斜杠指令时输入内容显示为黄色，未完成前缀保持默认色', async () => {
+  const ui = render(<SessionApp options={completionOptions()} />);
+  await mounted();
+  // 着色后输入行夹有 ANSI 序列，定位行时先剥离颜色码。
+  const stripAnsi = (text: string) => text.replace(/\x1b\[[0-9;]*m/g, '');
+  const promptLine = (text: string) => frame(ui).split('\n').find((line) => stripAnsi(line).includes(text)) ?? '';
+  ui.stdin.write('/req');
+  await waitFor(() => promptLine('> /req').length > 0);
+  expect(promptLine('> /req')).not.toMatch(/\x1b\[33m/);
+  ui.stdin.write('s');
+  await waitFor(() => promptLine('> /reqs').length > 0);
+  expect(promptLine('> /reqs')).toMatch(/\x1b\[33m\/reqs/);
 });
 
 it('输入非斜杠文本时不显示命令提示', async () => {

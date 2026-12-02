@@ -28,6 +28,12 @@ export type SlashCommandResult =
       /** 宿主保证这些递增索引指向固定诊断，且未混入用户或服务返回的文本。 */
       fixedDiagnosticLineIndices?: readonly number[]; truncateLineIndices?: readonly number[] };
 export interface SlashCommandMeta { name: string; description: string }
+/** 输入框仅在第一段命令名与已知命令完全一致时判为有效指令（如 /reqs、/resume <UUID>）；未完成前缀与普通文本不算。 */
+export function isSlashCommandInput(text: string, commands: SlashCommandMeta[] | undefined): boolean {
+  if (!text.startsWith('/')) return false;
+  const name = text.slice(1).split(/\s+/, 1)[0] ?? '';
+  return (commands ?? []).some((command) => command.name === name);
+}
 export interface SessionProgress {
   (text: string, kind?: 'warning'): void;
   /** 提供时接收结构化工具调用事件（对话流条目）；缺省只收文本行。 */
@@ -741,6 +747,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const viewMessages: Array<(ChatMessage & { reportLines?: Array<{ text: string; truncate: boolean }> }) | ToolEntry> = btwView ? btwMessages : messages;
   // 折叠时隐藏已结束的工具条目，并在消息末尾提示数量；展开或旁支视图时不显示提示。
   const hiddenToolCount = !btwView && !toolExpanded ? messages.filter((m) => m.role === 'tool' && m.status !== 'running').length : 0;
+  // 输入完整有效指令时整段输入以黄色显示；未完成前缀与普通文本保持默认色。
+  const commandInput = isSlashCommandInput(input, options.slashCommands);
   // 滚动条：按可视比例计算滑块长度，按已翻看位置计算滑块起点。
   const thumb = maxScroll > 0 ? Math.max(1, Math.round(viewport * viewport / height)) : 0;
   const thumbStart = maxScroll > 0 ? Math.round((maxScroll - offset) / maxScroll * (viewport - thumb)) : 0;
@@ -769,14 +777,14 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         {Array.from({ length: thumb }, (_, i) => <Text key={i} color="gray">{thumbChar(i, thumb)}</Text>)}
       </Box>}
     </Box>
-    <Box width={width} borderStyle="single" borderColor="white" borderLeft={false} borderRight={false} borderTop={inputHeight >= 3} borderBottom={inputHeight >= 2} flexShrink={0}><Text wrap="truncate-start">{`> ${safeText(input)}`}</Text></Box>
+    <Box width={width} borderStyle="single" borderColor="white" borderLeft={false} borderRight={false} borderTop={inputHeight >= 3} borderBottom={inputHeight >= 2} flexShrink={0}><Text wrap="truncate-start">{'> '}{commandInput ? <Text color="yellow">{safeText(input)}</Text> : safeText(input)}</Text></Box>
     {hintHeight > 0 && picker && <Box width={width} flexDirection="column" flexShrink={0}>
       <Text bold wrap="truncate-end">{picker.title}</Text>
       {pickerWindow.map(({ item, index }) => <Text key={item.id} bold={index === picker.index}
         color={index === picker.index ? 'white' : 'gray'} wrap="truncate-end">{`${index === picker.index ? '› ' : '  '}${item.label}${item.badge ? `（${item.badge}）` : ''}`}</Text>)}
     </Box>}
     {hintHeight > 0 && !picker && <Box width={width} flexDirection="column" flexShrink={0}>
-      {hintItems.map((item, i) => <Text key={item.name} bold={i === hintIndex} color={i === hintIndex ? 'white' : 'gray'}>/{item.name} {item.description}</Text>)}
+      {hintItems.map((item, i) => <Text key={item.name} bold={i === hintIndex} wrap="truncate-end"><Text color="yellow">/{item.name}</Text><Text color="gray"> {item.description}</Text></Text>)}
     </Box>}
   </Box>;
 }
