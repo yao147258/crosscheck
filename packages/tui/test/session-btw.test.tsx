@@ -10,7 +10,7 @@ import { sessionCommand } from '../../cli/src/session';
 import { SessionStore } from '../../cli/src/session-store';
 import * as tui from '../src/index';
 import { SessionApp, type RegisterSessionSettle, type RunSessionOptions, type SessionProgress } from '../src/session';
-import { deferred, KEYS, waitFor } from './helpers';
+import { deferred, KEYS, renderInteractive, terminalSnapshot, waitFor } from './helpers';
 
 const exit = vi.hoisted(() => vi.fn());
 vi.mock('ink', async (importOriginal) => {
@@ -56,7 +56,7 @@ it('执行中可编辑输入框并输入 /btw 并发提问，主操作不中断�
   await waitFor(() => frame(ui).includes('旁支回答'));
   // 旁支视图只显示旁支内容，主任务状态以一行提示保留。
   expect(frame(ui)).toContain('执行中');
-  expect(frame(ui)).not.toContain('主问题');
+  expect(frame(ui)).toContain('后台更新等待中');
   expect(chatReply).toHaveBeenCalledTimes(1);
   release.resolve();
   await new Promise<void>((resolve) => setTimeout(resolve, 50));
@@ -73,10 +73,9 @@ it('旁支视图只显示旁支问答，Esc 返回后恢复主对话', async () 
   await waitFor(() => frame(ui).includes('主回答'));
   ui.stdin.write('/btw 旁支问题'); ui.stdin.write(KEYS.enter);
   await waitFor(() => frame(ui).includes('旁支回答'));
-  expect(frame(ui)).not.toContain('主回答');
-  expect(frame(ui)).toContain('Esc 返回主对话');
+  expect(frame(ui)).toContain('Esc 关闭');
   ui.stdin.write(KEYS.escape);
-  await waitFor(() => frame(ui).includes('主回答'));
+  await waitFor(() => frame(ui).includes('主回答') && !frame(ui).includes('Esc 关闭'));
   expect(frame(ui)).not.toContain('旁支回答');
   expect(frame(ui)).not.toContain('旁支问题');
 });
@@ -91,6 +90,49 @@ it('旁支视图内输入普通文本自动作为追问', async () => {
   ui.stdin.write('第二问'); ui.stdin.write(KEYS.enter);
   await waitFor(() => frame(ui).includes('回答：第二问'));
   expect(btwReply.mock.calls.map((call) => call[0])).toEqual(['第一问', '第二问']);
+});
+
+it('旁支面板整屏覆盖主对话，Esc 关闭后不再显示旁支内容', async () => {
+  const btwReply = vi.fn(async () => '旁支回答');
+  const ui = renderInteractive(<SessionApp options={options({ btwReply })} />);
+  try {
+    await mounted();
+    ui.stdin.write('主问题'); ui.stdin.write(KEYS.enter);
+    await waitFor(() => terminalSnapshot(ui.writes()).lines.some(line => line.includes('主回答')));
+    ui.stdin.write('/btw 旁支问题'); ui.stdin.write(KEYS.enter);
+    await waitFor(() => terminalSnapshot(ui.writes()).lines.some(line => line.includes('旁支回答')));
+    // 面板整屏覆盖：屏幕上看不到主对话内容，但能看到等待提示。
+    let screen = terminalSnapshot(ui.writes());
+    expect(screen.lines.some(line => line.includes('主回答'))).toBe(false);
+    expect(screen.lines.some(line => line.includes('后台更新等待中'))).toBe(true);
+    ui.stdin.write(KEYS.escape);
+    await waitFor(() => terminalSnapshot(ui.writes()).lines.some(line => line.includes('主回答')));
+    screen = terminalSnapshot(ui.writes());
+    // 关闭面板后旁支内容从屏幕消失，且从未进入静态流（最后一次全屏重写不含旁支内容）。
+    expect(screen.lines.some(line => line.includes('旁支回答'))).toBe(false);
+    const output = ui.writes();
+    const lastClear = output.lastIndexOf('\u001b[2J');
+    const rewrite = lastClear >= 0 ? output.slice(lastClear) : output;
+    expect(rewrite).not.toContain('旁支回答');
+  } finally { ui.unmount(); }
+});
+
+it('旁支面板打开期间主对话提交排队，关闭面板后按序补齐', async () => {
+  const release = deferred<void>();
+  const chatReply = vi.fn(async () => { await release.promise; return '主回答'; });
+  const btwReply = vi.fn(async () => '旁支回答');
+  const ui = render(<SessionApp options={options({ chatReply, btwReply })} />);
+  await mounted();
+  ui.stdin.write('主问题'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('执行中'));
+  ui.stdin.write('/btw 旁支问题'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('旁支回答'));
+  release.resolve();
+  // 主任务在面板打开期间完成：提交排队，面板与缓冲区都看不到。
+  await waitFor(() => !frame(ui).includes('执行中'));
+  expect(frame(ui)).not.toContain('主回答');
+  ui.stdin.write(KEYS.escape);
+  await waitFor(() => frame(ui).includes('主回答'));
 });
 
 it('旁支请求进行中 Esc 只退出视图，请求继续完成后可回看', async () => {
@@ -110,7 +152,6 @@ it('旁支请求进行中 Esc 只退出视图，请求继续完成后可回看',
   await waitFor(() => frame(ui).includes('主回答'));
   ui.stdin.write('/btw 慢问题'); ui.stdin.write(KEYS.enter);
   await waitFor(() => frame(ui).includes('旁支提问进行中'));
-  expect(frame(ui)).not.toContain('主回答');
   ui.stdin.write(KEYS.escape);
   await waitFor(() => frame(ui).includes('主回答'));
   expect(btwSignal!.aborted).toBe(false);
@@ -223,27 +264,30 @@ it('旁支问答不写入会话存档，也不进入后续主对话请求', asyn
   const run = vi.spyOn(tui, 'runSession').mockResolvedValue(0);
   try {
     await sessionCommand({ command: 'session', project: root, open: false }, () => {}, { userConfigHome: home, session: { isTTY: true }, modelOptions: { factories: { openai: () => model } } });
-    const ui = render(<SessionApp options={{ ...run.mock.calls[0]![0], mouseTracking: undefined }} />);
+    const ui = render(<SessionApp options={{ ...run.mock.calls[0]![0] }} />);
     Object.defineProperty(ui.stdout, 'rows', { value: 45, configurable: true });
     ui.stdout.emit('resize');
     await mounted();
     const id = () => /会话 ID：([a-f0-9-]{36})/.exec(frame(ui))?.[1];
     await waitFor(() => Boolean(id()));
+    // 面板打开期间用量行被覆盖，先捕获会话 ID 再打开面板。
+    const sessionId = id()!;
     ui.stdin.write('/btw 旁支问题'); ui.stdin.write(KEYS.enter);
     await waitFor(() => frame(ui).includes('旁支回答'));
     // 旁支问答不入档：会话仍无有效修订，也没有生成标题。
-    expect(await new SessionStore(root, home).load(id()!)).toBeNull();
-    expect(await new SessionStore(root, home).title(id()!)).toBeNull();
+    expect(await new SessionStore(root, home).load(sessionId)).toBeNull();
+    expect(await new SessionStore(root, home).title(sessionId)).toBeNull();
     // 用量按 btw 命令归入当前会话。
     const { directory } = await projectUsageLocation(root, home);
     await vi.waitFor(async () => { expect((await readdir(directory).catch(() => [])).length).toBeGreaterThan(0); });
     const events = await Promise.all((await readdir(directory)).map(async file => JSON.parse(await readFile(path.join(directory, file), 'utf8'))));
-    expect(events).toEqual([expect.objectContaining({ command: 'btw', sessionId: id() })]);
+    expect(events).toEqual([expect.objectContaining({ command: 'btw', sessionId })]);
     // 旁支视图只承载旁支内容，按 Esc 回到主对话后再继续主聊天。
     ui.stdin.write(KEYS.escape);
-    await waitFor(() => !frame(ui).includes('Esc 返回主对话'));
+    await waitFor(() => !frame(ui).includes('后台更新等待中'));
     ui.stdin.write('主问题'); ui.stdin.write(KEYS.enter);
-    await waitFor(() => frame(ui).includes('主回答'));
+    // 等回复出现且执行收尾完成（busy 结束），避免用量写盘与清理竞争。
+    await waitFor(() => frame(ui).includes('主回答') && !frame(ui).includes('Ctrl+C 中断'));
     // 主对话请求不含旁支问答。
     expect(JSON.stringify(model.doGenerateCalls[1]!.prompt)).not.toMatch(/旁支问题|旁支回答/);
   } finally { run.mockRestore(); }
@@ -262,7 +306,7 @@ it('真实宿主下 Ctrl+C 取消旁支请求显示已取消而非失败', async
   const run = vi.spyOn(tui, 'runSession').mockResolvedValue(0);
   try {
     await sessionCommand({ command: 'session', project: root, open: false }, () => {}, { userConfigHome: home, session: { isTTY: true }, resilience: { retries: 0 }, modelOptions: { factories: { openai: () => model } } });
-    const ui = render(<SessionApp options={{ ...run.mock.calls[0]![0], mouseTracking: undefined }} />);
+    const ui = render(<SessionApp options={{ ...run.mock.calls[0]![0] }} />);
     Object.defineProperty(ui.stdout, 'rows', { value: 45, configurable: true });
     ui.stdout.emit('resize');
     await mounted();
@@ -281,7 +325,7 @@ it('/clear 前中止并等待在途旁支请求，旧问答不落入新会话', 
   const run = vi.spyOn(tui, 'runSession').mockResolvedValue(0);
   try {
     await sessionCommand({ command: 'session', project: root, open: false }, () => {}, { userConfigHome: home, session: { isTTY: true }, resilience: { retries: 0 }, modelOptions: { factories: { openai: () => model } } });
-    const ui = render(<SessionApp options={{ ...run.mock.calls[0]![0], mouseTracking: undefined }} />);
+    const ui = render(<SessionApp options={{ ...run.mock.calls[0]![0] }} />);
     Object.defineProperty(ui.stdout, 'rows', { value: 45, configurable: true });
     ui.stdout.emit('resize');
     await mounted();
@@ -366,7 +410,7 @@ it('后续 /btw 引用之前的旁支问答', async () => {
   const run = vi.spyOn(tui, 'runSession').mockResolvedValue(0);
   try {
     await sessionCommand({ command: 'session', project: root, open: false }, () => {}, { userConfigHome: home, session: { isTTY: true }, modelOptions: { factories: { openai: () => model } } });
-    const ui = render(<SessionApp options={{ ...run.mock.calls[0]![0], mouseTracking: undefined }} />);
+    const ui = render(<SessionApp options={{ ...run.mock.calls[0]![0] }} />);
     Object.defineProperty(ui.stdout, 'rows', { value: 45, configurable: true });
     ui.stdout.emit('resize');
     await mounted();
@@ -396,7 +440,7 @@ it('只读会话仍可进行旁支提问', async () => {
   const run = vi.spyOn(tui, 'runSession').mockResolvedValue(0);
   try {
     await sessionCommand({ command: 'session', project: root, open: false }, () => {}, { userConfigHome: home, session: { isTTY: true }, modelOptions: { factories: { openai: () => model } } });
-    const ui = render(<SessionApp options={{ ...run.mock.calls[0]![0], mouseTracking: undefined }} />);
+    const ui = render(<SessionApp options={{ ...run.mock.calls[0]![0] }} />);
     Object.defineProperty(ui.stdout, 'rows', { value: 45, configurable: true });
     ui.stdout.emit('resize');
     await mounted();

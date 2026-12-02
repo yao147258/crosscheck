@@ -34,7 +34,7 @@ it('重新启动交互宿主后只读恢复历史和原用量 ID，下一轮继�
       session: { isTTY: true },
       modelOptions: { factories: { openai: () => model } },
     });
-    const ui = render(<SessionApp options={{ ...launch.mock.lastCall![0], mouseTracking: undefined }} />);
+    const ui = render(<SessionApp options={{ ...launch.mock.lastCall![0] }} />);
     Object.defineProperty(ui.stdout, 'rows', { value: 60 });
     ui.stdout.emit('resize');
     const frame = () => ui.lastFrame() ?? '';

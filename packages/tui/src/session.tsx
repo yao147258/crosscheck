@@ -1,6 +1,6 @@
 import type { ProfileFile, UserEnvironmentInput } from '@crosscheck/core';
 import type { ToolCallCategory, ToolCallDisplay } from '@crosscheck/models';
-import { Box, Text, render, useApp, useBoxMetrics, useCursor, useInput, useWindowSize, type DOMElement } from 'ink';
+import { Box, Static, Text, render, useApp, useBoxMetrics, useCursor, useInput, useWindowSize, type DOMElement } from 'ink';
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App } from './app';
 import type { ReviewEnv } from './context';
@@ -11,8 +11,13 @@ import { initialRoute, type ReviewView } from './routes';
 import { currentTitleState, restoreTerminalTitle, SPINNER_FRAMES, writeTerminalTitle } from './title';
 
 export interface ChatMessage { role: 'user' | 'assistant'; content: string }
-/** 对话流中的工具调用条目：执行中实时出现，结束后原位更新状态；不进会话存档与模型上下文。 */
-export interface ToolEntry { role: 'tool'; name: string; category: ToolCallCategory; summary: string; status: 'running' | 'ok' | 'failed' }
+/** 静态流条目：ink <Static> 一次性渲染后流入终端缓冲区，不可回改。 */
+export type StreamItem =
+  | { kind: 'header' }
+  | { kind: 'message'; role: 'user' | 'assistant'; content: string; reportLines?: Array<{ text: string; truncate: boolean }> }
+  | { kind: 'tool'; name: string; category: ToolCallCategory; summary: string; ok: boolean };
+/** 整屏面板：旁支问答流（带输入行）或转录视图（只读）。 */
+export type Panel = { kind: 'btw' } | { kind: 'transcript' };
 
 /** 信号中止可以阻止重试，但独立失败不能仅因时间重叠而归类为取消。 */
 export function isSessionCancellation(signal: AbortSignal, error: unknown): boolean {
@@ -74,8 +79,6 @@ export interface RunSessionOptions {
   registerFailure?: (handler: ((info: { title: string; reason: string; detail: string; allowSkip: boolean }) => Promise<'retry' | 'skip' | 'abort'>) | undefined) => void;
   resetSession: () => void;
   loadSessionUsage: () => Promise<string>;
-  /** 开关终端鼠标上报；聊天界面启用以响应滚轮与滚动条拖动，进入审核界面时关闭。 */
-  mouseTracking?: (enabled: boolean) => void;
   signal?: AbortSignal;
 }
 
@@ -84,7 +87,6 @@ const SPINNER = SPINNER_FRAMES;
 const TOOL_ICONS: Record<ToolCallCategory, string> = {
   browser: '▣', http: '⇄', db: '▤', fixture: '⚙', profile: '◈', requirements: '☰', project: '▦', delegate: '↳',
 };
-const TOOL_SUMMARY = (count: number) => `…（已折叠 ${count} 次工具调用，Ctrl+O 展开）`;
 // 执行提示只显示最近若干行，避免刷屏。
 const ACTIVITY_LINES = 6;
 // 会话选择候选的可见窗口行数；超出时以高亮项为中心滚动。
@@ -103,21 +105,18 @@ export function parseBtwQuestion(text: string): string | undefined {
 const SESSION_CONTROLS = new Set(['clear', 'exit', 'sessions', 'resume']);
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 const USAGE_UNAVAILABLE = '会话用量：统计不完整（无法读取）';
-// SGR 鼠标上报序列（ink 已去掉开头的 ESC）：按钮码 64/65 为滚轮上/下，32 为按住左键拖动，
-// 末位 M/m 区分按下与释放，4/8/16 位为修饰键。
-const MOUSE = /^\[<(\d+);(\d+);(\d+)([Mm])$/;
-const WHEEL_STEP = 3;
-// 滚动条滑块两端用半截粗线收窄呈圆角效果；滑块以外的轨道行画浅竖线。
-const thumbChar = (index: number, length: number) => length === 1 ? '┃' : index === 0 ? '╻' : index === length - 1 ? '╹' : '┃';
 
 export function SessionApp({ options }: { options: RunSessionOptions }) {
   const { exit } = useApp();
   const { rows, columns } = useWindowSize();
-  const content = useRef<DOMElement>(null);
-  const { height } = useBoxMetrics(content);
+  const btwContent = useRef<DOMElement>(null);
+  const { height: btwContentHeight } = useBoxMetrics(btwContent);
+  const transcriptContent = useRef<DOMElement>(null);
+  const { height: transcriptContentHeight } = useBoxMetrics(transcriptContent);
   const inputHeight = Math.min(3, Math.max(1, rows));
   const launchedAt = useMemo(() => formatTime(new Date()), []);
-  const [messages, setMessages] = useState<Array<ChatMessage & { reportLines?: Array<{ text: string; truncate: boolean }> } | ToolEntry>>([]);
+  const [stream, setStream] = useState<StreamItem[]>([{ kind: 'header' }]);
+  const [streamEpoch, setStreamEpoch] = useState(0);
   const [input, setInput] = useState('');
   const inputRef = useRef('');
   // 光标位置按输入文本的码点索引（避免拆散代理对）；方向键移动，插入与删除都发生在光标处。
@@ -142,8 +141,9 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const [busy, setBusy] = useState(false);
   // 最近一次操作的确定结果：标签标题据此在空闲时保持 ✓/✗，直到下次执行。
   const [titleOutcome, setTitleOutcome] = useState<'done' | 'failed'>();
-  // 工具调用条目默认折叠：只显示执行中的条目，Ctrl+O 展开全部历史条目。
-  const [toolExpanded, setToolExpanded] = useState(false);
+  // 执行中的工具条目显示在活跃区；结束后按完成顺序提交进静态流。
+  const [runningTools, setRunningTools] = useState<Array<{ name: string; category: ToolCallCategory; summary: string }>>([]);
+  const runningToolsRef = useRef<Array<{ name: string; category: ToolCallCategory; summary: string }>>([]);
   const [sessionUsage, setSessionUsage] = useState<string>();
   const operation = useRef<AbortController | undefined>(undefined);
   // 旁支提问的独立控制器：与主操作并发，Ctrl+C 与外部退出优先取消旁支请求。
@@ -152,12 +152,16 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const btwActive = useRef(false);
   const btwRun = useRef<Promise<void> | undefined>(undefined);
   const [btwRunning, setBtwRunning] = useState(false);
-  // 旁支专注视图：进入后只渲染旁支问答流，Esc 返回主对话；主任务在后台继续。
-  // btwViewRef 供按键处理同步读取，避免连续事件落在尚未重渲染的旧视图上。
-  const [btwView, setBtwView] = useState(false);
-  const btwViewRef = useRef(false);
-  const updateBtwView = (value: boolean) => { btwViewRef.current = value; setBtwView(value); };
-  // 旁支展示流独立于主消息：退出视图后主对话不留旁支痕迹，再次 /btw 可回看。
+  // 整屏面板：打开后活跃区变为面板（旁支问答或转录视图），主提交排队；面板关闭时一次性刷入。
+  // panelRef 供按键处理同步读取，避免连续事件落在尚未重渲染的旧面板状态上。
+  const [panel, setPanelState] = useState<Panel>();
+  const panelRef = useRef<Panel | undefined>(undefined);
+  const updatePanel = (value: Panel | undefined) => { panelRef.current = value; setPanelState(value); };
+  // 面板内容窗口的向上翻看行数，0 表示贴底跟随最新内容。
+  const [panelScrollUp, setPanelScrollUp] = useState(0);
+  // 面板打开期间暂存的静态流条目，关闭面板时一次性提交。
+  const queueRef = useRef<StreamItem[]>([]);
+  // 旁支展示流独立于主消息：旁支问答绝不写入静态流，只在面板中显示，再次 /btw 可回看。
   const [btwMessages, setBtwMessages] = useState<ChatMessage[]>([]);
   // 输入历史与浏览位置：index 为 null 表示未在历史中编辑（当前输入是草稿）。
   const inputHistory = useRef<string[]>([]);
@@ -185,6 +189,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const askActive = useRef(false);
   useEffect(() => {
     options.registerAsk?.((request) => new Promise((resolve) => {
+      // 接管界面优先于面板：先关闭面板并刷入排队提交。
+      if (panelRef.current) closePanel();
       askActive.current = true;
       setAsk({ request, resolve: (answer) => { askActive.current = false; setAsk(undefined); resolve(answer); } });
     }));
@@ -194,6 +200,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const [failure, setFailure] = useState<{ info: { title: string; reason: string; detail: string; allowSkip: boolean }; resolve: (decision: 'retry' | 'skip' | 'abort') => void }>();
   useEffect(() => {
     options.registerFailure?.((info) => new Promise((resolve) => {
+      // 接管界面优先于面板：先关闭面板并刷入排队提交。
+      if (panelRef.current) closePanel();
       setFailure({ info, resolve: (decision) => { setFailure(undefined); resolve(decision); } });
     }));
     return () => options.registerFailure?.(undefined);
@@ -214,43 +222,76 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     return picker.items.slice(start, start + PICKER_WINDOW).map((item, offset) => ({ item, index: start + offset }));
   })() : [];
   const hintHeight = hintItems.length + (picker ? pickerWindow.length + 1 : 0);
-  const viewport = Math.min(height || Math.max(0, rows - inputHeight - hintHeight), Math.max(0, rows - inputHeight - hintHeight));
   // 输入框与提示区不写终端最后一列：Windows 控制台写满末行最后一列会立即换行并整屏上滚，导致光标错位。
-  // 消息视口不含末行，可占满整宽，滚动条贴最右列。
+  // 静态流可占满整宽。
   const width = Math.max(1, columns - 1);
   const fullWidth = Math.max(1, columns);
-  // 向上翻看的行数，0 表示贴底跟随最新内容。
-  const [scrollUp, setScrollUp] = useState(0);
-  const maxScroll = Math.max(0, height - viewport);
-  const offset = Math.min(scrollUp, maxScroll);
-  const scrollBy = (delta: number) => setScrollUp((value) => Math.max(0, Math.min(maxScroll, Math.min(value, maxScroll) + delta)));
-  // 滚动条滑块：按可视比例计算长度，按已翻看位置计算起点；轨道为视口内滑块以外的行。
-  const thumb = maxScroll > 0 ? Math.max(1, Math.round(viewport * viewport / height)) : 0;
-  const thumbStart = maxScroll > 0 ? Math.round((maxScroll - offset) / maxScroll * (viewport - thumb)) : 0;
-  // 拖拽状态：记录按下时的鼠标行与滑块起点，拖动时按行差移动滑块。
-  const drag = useRef<{ startY: number; startThumb: number } | null>(null);
-  const scrollToThumb = (thumbTop: number) => {
-    const track = Math.max(0, viewport - thumb);
-    const target = track === 0 ? 0 : Math.round((thumbTop / track) * maxScroll);
-    setScrollUp(maxScroll - target);
+  // 提交静态流条目；面板打开期间排队，关闭面板时一次性刷入缓冲区。
+  const commit = (item: StreamItem) => {
+    if (panelRef.current) { queueRef.current.push(item); return; }
+    setStream((items) => [...items, item]);
   };
-  // 滚动条在消息视口最右列；按下滑块进入拖动，按下轨道让滑块顶部对齐点击处，释放结束拖动。
-  const handleScrollbar = (button: number, x: number, y: number, pressed: boolean) => {
-    if (!pressed) { drag.current = null; return; }
-    if (thumb <= 0) return;
-    const track = Math.max(0, viewport - thumb);
-    if (button === 0) {
-      if (x !== columns || y < 1 || y > viewport) return;
-      const top = y - 1;
-      if (top >= thumbStart && top < thumbStart + thumb) drag.current = { startY: y, startThumb: thumbStart };
-      else { drag.current = null; scrollToThumb(Math.max(0, Math.min(track, top))); }
-      return;
-    }
-    // 拖动中鼠标可能移出视口或偏离滚动条列：纵向钳在视口范围，继续跟随。
-    if (button === 32 && drag.current) {
-      const row = Math.max(1, Math.min(viewport, y));
-      scrollToThumb(Math.max(0, Math.min(track, drag.current.startThumb + (row - drag.current.startY))));
-    }
+  const append = (role: 'user' | 'assistant', content: string) => commit({ kind: 'message', role, content });
+  const flushQueue = () => {
+    const pending = queueRef.current.splice(0);
+    if (pending.length) setStream((items) => [...items, ...pending]);
+  };
+  const closePanel = () => { updatePanel(undefined); setPanelScrollUp(0); flushQueue(); };
+  // 清屏由 Task 3 实现；本任务先提供仅重置静态流的版本。
+  const resetStream = (items: StreamItem[]) => {
+    queueRef.current = [];
+    setStream(items);
+    setStreamEpoch((epoch) => epoch + 1);
+  };
+  // 输入完整有效指令时整段输入以黄色显示；未完成前缀与普通文本保持默认色。
+  const commandInput = isSlashCommandInput(input, options.slashCommands);
+  // 输入框渲染：活跃区与面板共用；不写终端最后一列（Windows 约束）。
+  const renderInput = () => <Box width={width} borderStyle="single" borderColor="white" borderLeft={false} borderRight={false} borderTop={inputHeight >= 3} borderBottom={inputHeight >= 2} flexShrink={0}><Text wrap="truncate-start">{'> '}{commandInput ? <Text color="yellow">{safeText(input)}</Text> : safeText(input)}</Text></Box>;
+  // 面板几何：内容窗口高度 = 屏幕高度 - 标题与等待提示 - 输入区（btw）- 页脚。
+  const btwStreamHeight = Math.max(1, rows - 3 - inputHeight - hintHeight);
+  const transcriptStreamHeight = Math.max(1, rows - 3);
+  const panelStreamHeight = panel?.kind === 'btw' ? btwStreamHeight : transcriptStreamHeight;
+  const panelContentHeight = panel?.kind === 'btw' ? btwContentHeight : panel?.kind === 'transcript' ? transcriptContentHeight : 0;
+  const panelMaxScroll = Math.max(0, panelContentHeight - panelStreamHeight);
+  const panelOffset = Math.min(panelScrollUp, panelMaxScroll);
+  const panelScrollBy = (delta: number) => setPanelScrollUp((value) => Math.max(0, Math.min(panelMaxScroll, Math.min(value, panelMaxScroll) + delta)));
+  // 静态流条目渲染：头部一次性入流；工具条目灰色单行；用户消息灰底。
+  const renderStreamItem = (item: StreamItem, index: number) => item.kind === 'header'
+    ? <Box key={index} flexDirection="column"><SessionHeader info={options.info} width={Math.max(1, fullWidth - 2)} launchedAt={launchedAt} /></Box>
+    : item.kind === 'tool'
+    ? <Text key={index} color="gray" dimColor wrap="truncate-end">{`${item.ok ? '✓' : '✗'} ${TOOL_ICONS[item.category]} ${safeText(item.name)}${item.summary ? ` ${safeText(item.summary)}` : ''}`}</Text>
+    : item.role === 'user'
+    ? <Box key={index} backgroundColor="gray"><Text color="black">{safeText(item.content)}</Text></Box>
+    : item.reportLines
+    ? <Box key={index} flexDirection="column">
+      {item.reportLines.map(({ text, truncate }, lineIndex) => <Text key={lineIndex} wrap={truncate ? 'truncate-end' : 'wrap'}>{safeText(text).replace(/\n/g, '\\n')}</Text>)}
+    </Box>
+    : <Text key={index}>{safeText(item.content)}</Text>;
+  // 整屏面板：标题、等待提示、内容窗口（绝对定位滚动）、btw 面板的输入行与页脚。
+  const renderPanel = () => {
+    const isBtw = panel!.kind === 'btw';
+    return <Box flexDirection="column" width={fullWidth} flexShrink={0}>
+      <Text bold wrap="truncate-end">{isBtw ? '  /btw 旁支提问' : '  转录视图'}</Text>
+      <Text color="gray" wrap="truncate-end">  后台更新等待中，关闭面板后继续</Text>
+      <Box height={panelStreamHeight} overflow="hidden" flexShrink={0}>
+        <Box ref={isBtw ? btwContent : transcriptContent} position="absolute"
+          top={-Math.max(0, panelContentHeight - panelStreamHeight - panelOffset)}
+          width={Math.max(1, fullWidth - 2)} flexDirection="column">
+          {isBtw ? <>
+            {btwMessages.map((m, i) => m.role === 'user'
+              ? <Box key={i} backgroundColor="gray"><Text color="black">{safeText(m.content)}</Text></Box>
+              : <Text key={i}>{safeText(m.content)}</Text>)}
+            {btwRunning && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 旁支提问进行中</Text>}
+            {busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 主任务执行中 {Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s</Text>}
+          </> : null}
+        </Box>
+      </Box>
+      {isBtw && renderInput()}
+      {isBtw && hintHeight > 0 && !picker && <Box width={width} flexDirection="column" flexShrink={0}>
+        {hintItems.map((item, i) => <Text key={item.name} bold={i === hintIndex} wrap="truncate-end"><Text color="yellow">/{item.name}</Text><Text color="gray"> {item.description}</Text></Text>)}
+      </Box>}
+      <Text color="gray" wrap="truncate-end">{isBtw ? '↑/↓ 或 PageUp/PageDown 翻看 · Esc 关闭' : '↑/↓ 或 PageUp/PageDown 翻看 · Ctrl+O 或 Esc 关闭'}</Text>
+    </Box>;
   };
   // 执行中的实时提示与计时；tick 驱动转圈动画与耗时刷新。
   const [activity, setActivity] = useState<string[]>([]);
@@ -261,6 +302,10 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     const timer = setInterval(() => setTick((value) => value + 1), 120);
     return () => clearInterval(timer);
   }, [busy, btwRunning]);
+  // 活跃区状态行数：运行中工具、执行提示与 spinner、旁支进行提示、空闲时的会话用量。
+  const usageLines = !busy && !btwRunning && !panel && sessionUsage ? sessionUsage.split('\n') : [];
+  const statusHeight = runningTools.length + (busy ? activity.length + 1 : 0) + (!busy && btwRunning ? 1 : 0) + usageLines.length;
+  const frameHeight = statusHeight + inputHeight + hintHeight;
   // 标签标题与进度：运行中显示动态符号，结束后保持最近结果；审核等接管界面期间冻结。
   // 标题按约 480ms 节流写入，避免重复设置进度状态导致标签动画反复重启动。
   const titleTick = Math.floor(tick / 4) * 4;
@@ -268,13 +313,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     const state = currentTitleState({ busy, btwRunning, suspended: !!(review || ask || failure), outcome: titleOutcome });
     if (state) writeTerminalTitle(state, titleTick);
   }, [busy, btwRunning, review, ask, failure, titleOutcome, titleTick]);
-  useEffect(() => {
-    if (review || ask) return;
-    options.mouseTracking?.(true);
-    return () => options.mouseTracking?.(false);
-  }, [review, ask, options.mouseTracking]);
-  const append = (role: ChatMessage['role'], content: string) => setMessages((items) => [...items, { role, content }]);
-  // 旁支消息只进入旁支视图；退出视图后不在主对话中留下痕迹。
+  // 旁支消息只进入旁支面板；面板外不在主对话静态流中留下旁支痕迹。
   const appendBtw = (role: ChatMessage['role'], content: string) => setBtwMessages((items) => [...items, { role, content }]);
   // 记录一条已提交输入；连续重复不重复记录，超出上限淘汰最旧。
   const pushInputHistory = (text: string) => {
@@ -329,7 +368,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   // 旁支提问：独立于主操作并发运行；同一时间只允许一个，引用最近旁支问答。
   const runBtw = (question: string): Promise<void> => {
     const reply = options.btwReply;
-    const tell = btwViewRef.current ? appendBtw : append;
+    const tell = panelRef.current?.kind === 'btw' ? appendBtw : append;
     if (!reply) { tell('assistant', '当前宿主不支持旁支提问'); return Promise.resolve(); }
     if (btwActive.current) { tell('assistant', BTW_BUSY); return Promise.resolve(); }
     if (externalAbort.current) return Promise.resolve();
@@ -337,9 +376,9 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     btwController.current = controller;
     btwActive.current = true;
     setBtwRunning(true);
-    // 每次旁支提问都切到旁支视图，并回到最新内容。
-    updateBtwView(true);
-    setScrollUp(0);
+    // 每次旁支提问都打开面板，并回到面板最新内容。
+    updatePanel({ kind: 'btw' });
+    setPanelScrollUp(0);
     appendBtw('user', question);
     const settleTasks: Array<() => Promise<void>> = [];
     const warnings = new Set<string>();
@@ -353,7 +392,9 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         appendBtw('assistant', answer);
       } catch (error) {
         const cancelled = isSessionCancellation(controller.signal, error);
-        appendBtw('assistant', cancelled ? '旁支提问已取消' : `旁支提问失败：${errorMessage(error)}`);
+        // 取消与失败消息必须让用户看到：面板开着时留在面板内，已关闭时以主对话提示流入缓冲区。
+        const tell = panelRef.current?.kind === 'btw' ? appendBtw : append;
+        tell('assistant', cancelled ? '旁支提问已取消' : `旁支提问失败：${errorMessage(error)}`);
       } finally {
         // 先等待用量收尾（期间告警仍可收集），再释放并发占用，最后刷新页头统计。
         let usageFailed = false;
@@ -384,7 +425,7 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     // 旁支提问不经过归档与主上下文：空闲时也直接走旁支通道。
     const btwQuestion = parseBtwQuestion(text);
     if (btwQuestion !== undefined) {
-      if (btwQuestion === '') (btwViewRef.current ? appendBtw : append)('assistant', BTW_USAGE);
+      if (btwQuestion === '') (panelRef.current?.kind === 'btw' ? appendBtw : append)('assistant', BTW_USAGE);
       else await runBtw(btwQuestion);
       return;
     }
@@ -392,7 +433,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     let activeController = controller;
     operation.current = controller;
     setBusy(true);
-    setScrollUp(0);
+    runningToolsRef.current = [];
+    setRunningTools([]);
     setActivity([]);
     setStartedAt(Date.now());
     // 只接收本次操作的提示，操作结束后迟到的提示直接丢弃。
@@ -403,21 +445,22 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       const lines = line.split('\n').filter((item) => item.trim());
       if (lines.length) setActivity((items) => [...items, ...lines].slice(-ACTIVITY_LINES));
     };
-    // 工具调用条目：start 追加执行中条目，end 原位更新最近一个同名条目；操作结束后迟到的事件直接丢弃。
+    // 工具调用条目：start 追加执行中条目显示在活跃区，end 原位移除并按完成顺序提交单行入流；
+    // 操作结束后迟到的事件直接丢弃。
     progress.toolCall = (event) => {
       if (operation.current !== activeController) return;
-      setMessages((items) => {
-        if (event.phase === 'start') return [...items, { role: 'tool', name: event.name, category: event.category, summary: event.summary, status: 'running' }];
-        for (let i = items.length - 1; i >= 0; i--) {
-          const item = items[i]!;
-          if (item.role === 'tool' && item.status === 'running' && item.name === event.name) {
-            const next = [...items];
-            next[i] = { ...item, status: event.ok ? 'ok' : 'failed' };
-            return next;
-          }
-        }
-        return items;
-      });
+      if (event.phase === 'start') {
+        runningToolsRef.current = [...runningToolsRef.current, { name: event.name, category: event.category, summary: event.summary }];
+        setRunningTools(runningToolsRef.current);
+        return;
+      }
+      const items = runningToolsRef.current;
+      const index = items.findLastIndex((item) => item.name === event.name);
+      if (index < 0) return;
+      const finished = items[index]!;
+      runningToolsRef.current = items.filter((_, i) => i !== index);
+      setRunningTools(runningToolsRef.current);
+      commit({ kind: 'tool', name: finished.name, category: finished.category, summary: finished.summary, ok: event.ok });
     };
     const settleTasks: Array<() => Promise<void>> = [];
     const registerSettle: RegisterSessionSettle = settle => { settleTasks.push(settle); };
@@ -467,6 +510,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       if (outcome) setTitleOutcome(failure || outcome.status === 'error' ? 'failed' : 'done');
       setBusy(false);
       setActivity([]);
+      runningToolsRef.current = [];
+      setRunningTools([]);
       // 退出前等待在途旁支请求收尾，避免组件卸载后进程仍被挂起的模型请求拖住。
       if (externalAbort.current) {
         await stopBtw();
@@ -512,19 +557,20 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         if (result.kind === 'clear' || result.kind === 'resume') {
           // 切换会话前先中止在途旁支请求并等其收尾，避免旧会话问答落入新会话的界面与旁支历史。
           await stopBtw();
-          // 旁支视图随会话切换关闭并清空，旧会话问答不落入新会话界面。
-          updateBtwView(false);
+          // 旁支面板随会话切换关闭并清空，旧会话问答不落入新会话界面。
+          updatePanel(undefined);
           setBtwMessages([]);
-          setScrollUp(0);
+          // /clear 与 /resume 重置静态流（Task 3 在此基础上加真清屏转义）。
+          resetStream([{ kind: 'header' }, ...(result.kind === 'resume'
+            ? result.messages.map((m): StreamItem => ({ kind: 'message', role: m.role, content: m.content }))
+            : [{ kind: 'message' as const, role: 'assistant' as const, content: '已清空对话历史' }])]);
           // 输入历史随会话切换清空，避免在新会话里回填旧会话的输入。
           clearInputHistory();
           // 恢复读取不改变宿主状态；通过取消检查后同步切换 ID、修订、界面消息与宿主上下文。
           if (result.kind === 'resume') {
             result.activate();
-            setMessages(result.messages);
           } else {
             options.resetSession();
-            setMessages([{ role: 'assistant', content: '已清空对话历史' }]);
           }
           setSessionUsage(undefined);
           refresh = true;
@@ -548,10 +594,12 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
           if (result.truncateLineIndices) {
             const truncate = new Set(result.truncateLineIndices);
             const reportLines = lines.map((text, index) => ({ text, truncate: truncate.has(index - 1) }));
-            setMessages(items => [...items, { role: 'assistant', content: '', reportLines }]);
+            commit({ kind: 'message', role: 'assistant', content: '', reportLines });
           } else append('assistant', output);
         }
         if (result.kind === 'review') {
+          // 审核接管优先于面板：先关闭面板并刷入排队提交，再打开审核界面。
+          if (panelRef.current) closePanel();
           if (result.lines?.length) {
             const output = result.lines.join('\n');
             append('assistant', output);
@@ -581,6 +629,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
           } });
           setBusy(false);
           setActivity([]);
+          runningToolsRef.current = [];
+          setRunningTools([]);
           return;
         }
       } else {
@@ -611,23 +661,23 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     const chars = [...safeText(input)];
     const textWidth = chars.slice(0, Math.min(caret, chars.length)).reduce((sum, ch) => sum + ((ch.codePointAt(0) ?? 0) > 0xFF ? 2 : 1), 0);
     const x = Math.min(2 + textWidth, Math.max(0, width - 1));
-    // Ink 仅在末行有内容、输出不以换行结尾时需要补偿一行。
-    const cursorOffset = viewport + inputHeight + hintHeight >= rows ? 1 : 0;
-    const y = viewport + (inputHeight >= 3 ? 1 : 0) + cursorOffset;
-    cursor.setCursorPosition({ x, y });
+    if (panelRef.current?.kind === 'btw') {
+      // 面板帧：标题与提示 2 行 + 内容窗口 + 输入区 + 页脚，帧高恰为 rows 时光标补偿一行。
+      const total = 2 + panelStreamHeight + inputHeight + hintHeight + 1;
+      cursor.setCursorPosition({ x, y: 2 + panelStreamHeight + (inputHeight >= 3 ? 1 : 0) + (total >= rows ? 1 : 0) });
+    } else if (panelRef.current?.kind === 'transcript') {
+      cursor.setCursorPosition(undefined);
+    } else {
+      // Ink 仅在末行有内容、输出不以换行结尾时需要补偿一行。
+      cursor.setCursorPosition({ x, y: statusHeight + (inputHeight >= 3 ? 1 : 0) + (frameHeight >= rows ? 1 : 0) });
+    }
   }
   useInput((value, key) => {
     if (reviewActive.current) return;
     if (askActive.current) return;
-    // 鼠标事件一律不进入输入框；滚轮按固定行数翻看，点击/拖动滚动条按位置跳转。
-    const mouse = MOUSE.exec(value);
-    if (mouse) {
-      const button = Number(mouse[1]) & ~0x1c;
-      if (button === 64 || button === 65) scrollBy(button === 64 ? WHEEL_STEP : -WHEEL_STEP);
-      else handleScrollbar(button, Number(mouse[2]), Number(mouse[3]), mouse[4] === 'M');
-      return;
-    }
     if (key.ctrl && value === 'c') {
+      // 面板打开时先关闭面板并刷入排队提交，再按优先级取消。
+      if (panelRef.current) closePanel();
       // 旁支请求优先取消；主操作继续进行，再次 Ctrl+C 才中断主操作。
       const btw = btwController.current;
       if (btw && !btw.signal.aborted) btw.abort();
@@ -636,12 +686,22 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       else append('assistant', '使用 /exit 退出会话');
       return;
     }
-    // Ctrl+O 切换工具调用条目展开/折叠；执行中同样可用，不受输入禁用影响。
-    if (key.ctrl && value === 'o') {
-      setToolExpanded((expanded) => !expanded);
+    // Ctrl+O 打开转录面板（Task 2 实现 transcript 内容）；面板打开期间不响应。
+    if (key.ctrl && value === 'o' && !panelRef.current) {
+      updatePanel({ kind: 'transcript' });
+      setPanelScrollUp(0);
       return;
     }
     const idle = !busy && !operation.current;
+    // 面板按键：Esc 关闭，PageUp/PageDown 与 ↑/↓ 翻看内容；转录面板只读，忽略其余输入。
+    if (panelRef.current) {
+      const activePanel = panelRef.current;
+      if (key.escape) { closePanel(); return; }
+      if (key.pageUp || key.pageDown) { panelScrollBy(key.pageUp ? panelStreamHeight : -panelStreamHeight); return; }
+      const candidatesActive = activePanel.kind === 'btw' && matchCommands(inputRef.current).length > 0;
+      if ((key.upArrow || key.downArrow) && !candidatesActive) { panelScrollBy(key.upArrow ? 1 : -1); return; }
+      if (activePanel.kind === 'transcript') return;
+    }
     // 会话选择候选打开时接管按键：↑/↓ 在可恢复项间移动，Enter 提交所选会话，其余按键关闭候选。
     // 候选读取走 ref：状态重渲染前的连续事件仍需看到已关闭的候选。
     const activePicker = idle ? pickerRef.current : undefined;
@@ -666,18 +726,6 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       if (key.escape) { updatePicker(undefined); return; }
       updatePicker(undefined);
     }
-    // 旁支视图：Esc 只退出视图回到主对话，不取消在途旁支请求（取消仍用 Ctrl+C）。
-    if (key.escape && btwViewRef.current) {
-      updateBtwView(false);
-      setScrollUp(0);
-      return;
-    }
-    // 翻页在执行中同样可用；↑/↓ 在没有命令候选时切换历史输入。
-    if (key.pageUp || key.pageDown) {
-      const page = Math.max(1, viewport);
-      scrollBy(key.pageUp ? page : -page);
-      return;
-    }
     if ((key.upArrow || key.downArrow) && !(idle && matchCommands(inputRef.current).length)) {
       navigateHistory(key.upArrow ? -1 : 1);
       return;
@@ -688,8 +736,8 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       updateInput('');
       if (!text) return;
       const question = parseBtwQuestion(text);
-      if (btwViewRef.current) {
-        // 旁支视图内普通文本即旁支追问。
+      if (panelRef.current?.kind === 'btw') {
+        // 面板内普通文本即旁支追问。
         if (question === undefined && !text.startsWith('/')) {
           pushInputHistory(text);
           resetHistoryNavigation();
@@ -704,10 +752,9 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
           else void runBtw(question);
           return;
         }
-        // 其他斜杠命令先回到主对话再按原逻辑执行；执行中仍按原逻辑丢弃。
+        // 其他斜杠命令先关闭面板回到主对话再按原逻辑执行；执行中仍按原逻辑丢弃。
         if (!idle) return;
-        updateBtwView(false);
-        setScrollUp(0);
+        closePanel();
         pushInputHistory(text);
         resetHistoryNavigation();
         void submit(text);
@@ -764,57 +811,42 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       updateCaret(caretRef.current + inserted.length);
     }
   });
-  if (ask) return <EnvAskForm
-    candidates={ask.request.candidates}
-    onSubmit={(environments) => ask.resolve(environments)}
-    onCancel={() => ask.resolve(undefined)}
-    onAbort={() => { operation.current?.abort(); ask.resolve(undefined); }} />;
-  if (failure) return <StepFailedForm
-    title={failure.info.title} reason={failure.info.reason} detail={failure.info.detail} allowSkip={failure.info.allowSkip}
-    onDecision={(decision) => failure.resolve(decision)} />;
-  if (review) return <App env={review.env} initial={initialRoute(review.args.view, review.args.modules?.[0], review.args.runId, review.args.only)} onExitToParent={review.close} />;
-  // 旁支视图只渲染旁支问答流；主对话消息与工具条目冻结在后台继续累积。
-  const viewMessages: Array<(ChatMessage & { reportLines?: Array<{ text: string; truncate: boolean }> }) | ToolEntry> = btwView ? btwMessages : messages;
-  // 折叠时隐藏已结束的工具条目，并在消息末尾提示数量；展开或旁支视图时不显示提示。
-  const hiddenToolCount = !btwView && !toolExpanded ? messages.filter((m) => m.role === 'tool' && m.status !== 'running').length : 0;
-  // 输入完整有效指令时整段输入以黄色显示；未完成前缀与普通文本保持默认色。
-  const commandInput = isSlashCommandInput(input, options.slashCommands);
-  return <Box flexDirection="column" height={Math.max(1, rows)} width={fullWidth}>
-    <Box height={viewport} overflow="hidden" flexShrink={0}>
-      <Box ref={content} position="absolute" top={-(maxScroll - offset)} width={Math.max(1, fullWidth - 2)} flexDirection="column">
-        <SessionHeader info={options.info} width={Math.max(1, fullWidth - 2)} busy={busy} launchedAt={launchedAt} usage={sessionUsage} />
-        {viewMessages.map((m, i) => m.role === 'user'
-          // 用户消息底色与 header 提示文字同色（gray），随终端主题保持一致
-          ? <Box key={i} backgroundColor="gray"><Text color="black">{safeText(m.content)}</Text></Box>
-          : m.role === 'tool'
-          ? (toolExpanded || m.status === 'running'
-            ? <Text key={i} color="gray" wrap="truncate-end">{`${m.status === 'running' ? '⏺' : m.status === 'ok' ? '✓' : '✗'} ${TOOL_ICONS[m.category]} ${safeText(m.name)}${m.summary ? ` ${safeText(m.summary)}` : ''}`}</Text>
-            : null)
-          : m.reportLines ? <Box key={i} flexDirection="column">
-            {m.reportLines.map(({ text, truncate }, index) => <Text key={index} wrap={truncate ? 'truncate-end' : 'wrap'}>{safeText(text).replace(/\n/g, '\\n')}</Text>)}
-          </Box> : <Text key={i}>{safeText(m.content)}</Text>)}
-        {hiddenToolCount > 0 && <Text color="gray" wrap="truncate-end">{TOOL_SUMMARY(hiddenToolCount)}</Text>}
-        {btwView && <Text color="gray" wrap="truncate-end">旁支视图：直接输入追问，Esc 返回主对话</Text>}
-        {btwRunning && (btwView || !busy) && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 旁支提问进行中</Text>}
-        {!btwView && busy && activity.map((line, i) => <Text key={`activity-${i}`} color="gray" wrap="truncate-end">  {safeText(line)}</Text>)}
-        {!btwView && busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 执行中 {Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s，Ctrl+C 中断并等待清理</Text>}
-        {btwView && busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 主任务执行中 {Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s</Text>}
-      </Box>
-      {thumb > 0 && <Box position="absolute" left={fullWidth - 1} top={0} flexDirection="column">
-        {Array.from({ length: viewport }, (_, i) => {
-          const inThumb = i >= thumbStart && i < thumbStart + thumb;
-          return <Text key={i} color="gray" dimColor={!inThumb}>{inThumb ? thumbChar(i - thumbStart, thumb) : '│'}</Text>;
-        })}
+  // 接管分支必须包含同一实例的 <Static>：否则退出接管时 Static 重挂，会把整个静态流重复打印一遍。
+  if (ask) return <Box flexDirection="column" width={fullWidth}>
+    <Static key={streamEpoch} items={stream}>{renderStreamItem}</Static>
+    <EnvAskForm
+      candidates={ask.request.candidates}
+      onSubmit={(environments) => ask.resolve(environments)}
+      onCancel={() => ask.resolve(undefined)}
+      onAbort={() => { operation.current?.abort(); ask.resolve(undefined); }} />
+  </Box>;
+  if (failure) return <Box flexDirection="column" width={fullWidth}>
+    <Static key={streamEpoch} items={stream}>{renderStreamItem}</Static>
+    <StepFailedForm
+      title={failure.info.title} reason={failure.info.reason} detail={failure.info.detail} allowSkip={failure.info.allowSkip}
+      onDecision={(decision) => failure.resolve(decision)} />
+  </Box>;
+  if (review) return <Box flexDirection="column" width={fullWidth}>
+    <Static key={streamEpoch} items={stream}>{renderStreamItem}</Static>
+    <App env={review.env} initial={initialRoute(review.args.view, review.args.modules?.[0], review.args.runId, review.args.only)} onExitToParent={review.close} />
+  </Box>;
+  return <Box flexDirection="column" width={fullWidth}>
+    <Static key={streamEpoch} items={stream}>{renderStreamItem}</Static>
+    {panel ? renderPanel() : <Box flexDirection="column" width={width} flexShrink={0}>
+      {runningTools.map((tool, i) => <Text key={`tool-${i}`} color="gray" wrap="truncate-end">{`⏺ ${TOOL_ICONS[tool.category]} ${safeText(tool.name)}${tool.summary ? ` ${safeText(tool.summary)}` : ''}`}</Text>)}
+      {busy && activity.map((line, i) => <Text key={`activity-${i}`} color="gray" wrap="truncate-end">  {safeText(line)}</Text>)}
+      {busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 执行中 {Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s，Ctrl+C 中断并等待清理</Text>}
+      {!busy && btwRunning && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 旁支提问进行中</Text>}
+      {usageLines.map((line, i) => <Text key={`usage-${i}`} color="gray" wrap="truncate-end">{safeText(line)}</Text>)}
+      {renderInput()}
+      {hintHeight > 0 && picker && <Box width={width} flexDirection="column" flexShrink={0}>
+        <Text bold wrap="truncate-end">{picker.title}</Text>
+        {pickerWindow.map(({ item, index }) => <Text key={item.id} bold={index === picker.index}
+          color={index === picker.index ? 'white' : 'gray'} wrap="truncate-end">{`${index === picker.index ? '› ' : '  '}${item.label}${item.badge ? `（${item.badge}）` : ''}`}</Text>)}
       </Box>}
-    </Box>
-    <Box width={width} borderStyle="single" borderColor="white" borderLeft={false} borderRight={false} borderTop={inputHeight >= 3} borderBottom={inputHeight >= 2} flexShrink={0}><Text wrap="truncate-start">{'> '}{commandInput ? <Text color="yellow">{safeText(input)}</Text> : safeText(input)}</Text></Box>
-    {hintHeight > 0 && picker && <Box width={width} flexDirection="column" flexShrink={0}>
-      <Text bold wrap="truncate-end">{picker.title}</Text>
-      {pickerWindow.map(({ item, index }) => <Text key={item.id} bold={index === picker.index}
-        color={index === picker.index ? 'white' : 'gray'} wrap="truncate-end">{`${index === picker.index ? '› ' : '  '}${item.label}${item.badge ? `（${item.badge}）` : ''}`}</Text>)}
-    </Box>}
-    {hintHeight > 0 && !picker && <Box width={width} flexDirection="column" flexShrink={0}>
-      {hintItems.map((item, i) => <Text key={item.name} bold={i === hintIndex} wrap="truncate-end"><Text color="yellow">/{item.name}</Text><Text color="gray"> {item.description}</Text></Text>)}
+      {hintHeight > 0 && !picker && <Box width={width} flexDirection="column" flexShrink={0}>
+        {hintItems.map((item, i) => <Text key={item.name} bold={i === hintIndex} wrap="truncate-end"><Text color="yellow">/{item.name}</Text><Text color="gray"> {item.description}</Text></Text>)}
+      </Box>}
     </Box>}
   </Box>;
 }
