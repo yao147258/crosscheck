@@ -74,7 +74,7 @@ export interface RunSessionOptions {
   registerFailure?: (handler: ((info: { title: string; reason: string; detail: string; allowSkip: boolean }) => Promise<'retry' | 'skip' | 'abort'>) | undefined) => void;
   resetSession: () => void;
   loadSessionUsage: () => Promise<string>;
-  /** 开关终端鼠标上报；聊天界面启用以响应滚轮，进入审核界面时关闭。 */
+  /** 开关终端鼠标上报；聊天界面启用以响应滚轮与滚动条拖动，进入审核界面时关闭。 */
   mouseTracking?: (enabled: boolean) => void;
   signal?: AbortSignal;
 }
@@ -103,10 +103,11 @@ export function parseBtwQuestion(text: string): string | undefined {
 const SESSION_CONTROLS = new Set(['clear', 'exit', 'sessions', 'resume']);
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
 const USAGE_UNAVAILABLE = '会话用量：统计不完整（无法读取）';
-// SGR 鼠标上报序列（ink 已去掉开头的 ESC），按钮码 64/65 为滚轮上/下，4/8/16 位为修饰键。
-const MOUSE = /^\[<(\d+);\d+;\d+[Mm]$/;
+// SGR 鼠标上报序列（ink 已去掉开头的 ESC）：按钮码 64/65 为滚轮上/下，32 为按住左键拖动，
+// 末位 M/m 区分按下与释放，4/8/16 位为修饰键。
+const MOUSE = /^\[<(\d+);(\d+);(\d+)([Mm])$/;
 const WHEEL_STEP = 3;
-// 滚动条只画滑块不画轨道；两端用半截粗线收窄，呈圆角效果。
+// 滚动条滑块两端用半截粗线收窄呈圆角效果；滑块以外的轨道行画浅竖线。
 const thumbChar = (index: number, length: number) => length === 1 ? '┃' : index === 0 ? '╻' : index === length - 1 ? '╹' : '┃';
 
 export function SessionApp({ options }: { options: RunSessionOptions }) {
@@ -223,6 +224,34 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const maxScroll = Math.max(0, height - viewport);
   const offset = Math.min(scrollUp, maxScroll);
   const scrollBy = (delta: number) => setScrollUp((value) => Math.max(0, Math.min(maxScroll, Math.min(value, maxScroll) + delta)));
+  // 滚动条滑块：按可视比例计算长度，按已翻看位置计算起点；轨道为视口内滑块以外的行。
+  const thumb = maxScroll > 0 ? Math.max(1, Math.round(viewport * viewport / height)) : 0;
+  const thumbStart = maxScroll > 0 ? Math.round((maxScroll - offset) / maxScroll * (viewport - thumb)) : 0;
+  // 拖拽状态：记录按下时的鼠标行与滑块起点，拖动时按行差移动滑块。
+  const drag = useRef<{ startY: number; startThumb: number } | null>(null);
+  const scrollToThumb = (thumbTop: number) => {
+    const track = Math.max(0, viewport - thumb);
+    const target = track === 0 ? 0 : Math.round((thumbTop / track) * maxScroll);
+    setScrollUp(maxScroll - target);
+  };
+  // 滚动条在消息视口最右列；按下滑块进入拖动，按下轨道让滑块顶部对齐点击处，释放结束拖动。
+  const handleScrollbar = (button: number, x: number, y: number, pressed: boolean) => {
+    if (!pressed) { drag.current = null; return; }
+    if (thumb <= 0) return;
+    const track = Math.max(0, viewport - thumb);
+    if (button === 0) {
+      if (x !== columns || y < 1 || y > viewport) return;
+      const top = y - 1;
+      if (top >= thumbStart && top < thumbStart + thumb) drag.current = { startY: y, startThumb: thumbStart };
+      else { drag.current = null; scrollToThumb(Math.max(0, Math.min(track, top))); }
+      return;
+    }
+    // 拖动中鼠标可能移出视口或偏离滚动条列：纵向钳在视口范围，继续跟随。
+    if (button === 32 && drag.current) {
+      const row = Math.max(1, Math.min(viewport, y));
+      scrollToThumb(Math.max(0, Math.min(track, drag.current.startThumb + (row - drag.current.startY))));
+    }
+  };
   // 执行中的实时提示与计时；tick 驱动转圈动画与耗时刷新。
   const [activity, setActivity] = useState<string[]>([]);
   const [startedAt, setStartedAt] = useState(0);
@@ -590,11 +619,12 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   useInput((value, key) => {
     if (reviewActive.current) return;
     if (askActive.current) return;
-    // 鼠标事件一律不进入输入框；滚轮按固定行数翻看。
+    // 鼠标事件一律不进入输入框；滚轮按固定行数翻看，点击/拖动滚动条按位置跳转。
     const mouse = MOUSE.exec(value);
     if (mouse) {
       const button = Number(mouse[1]) & ~0x1c;
       if (button === 64 || button === 65) scrollBy(button === 64 ? WHEEL_STEP : -WHEEL_STEP);
+      else handleScrollbar(button, Number(mouse[2]), Number(mouse[3]), mouse[4] === 'M');
       return;
     }
     if (key.ctrl && value === 'c') {
@@ -749,9 +779,6 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
   const hiddenToolCount = !btwView && !toolExpanded ? messages.filter((m) => m.role === 'tool' && m.status !== 'running').length : 0;
   // 输入完整有效指令时整段输入以黄色显示；未完成前缀与普通文本保持默认色。
   const commandInput = isSlashCommandInput(input, options.slashCommands);
-  // 滚动条：按可视比例计算滑块长度，按已翻看位置计算滑块起点。
-  const thumb = maxScroll > 0 ? Math.max(1, Math.round(viewport * viewport / height)) : 0;
-  const thumbStart = maxScroll > 0 ? Math.round((maxScroll - offset) / maxScroll * (viewport - thumb)) : 0;
   return <Box flexDirection="column" height={Math.max(1, rows)} width={fullWidth}>
     <Box height={viewport} overflow="hidden" flexShrink={0}>
       <Box ref={content} position="absolute" top={-(maxScroll - offset)} width={Math.max(1, fullWidth - 2)} flexDirection="column">
@@ -773,8 +800,11 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
         {!btwView && busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 执行中 {Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s，Ctrl+C 中断并等待清理</Text>}
         {btwView && busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 主任务执行中 {Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s</Text>}
       </Box>
-      {thumb > 0 && <Box position="absolute" left={fullWidth - 1} top={thumbStart} flexDirection="column">
-        {Array.from({ length: thumb }, (_, i) => <Text key={i} color="gray">{thumbChar(i, thumb)}</Text>)}
+      {thumb > 0 && <Box position="absolute" left={fullWidth - 1} top={0} flexDirection="column">
+        {Array.from({ length: viewport }, (_, i) => {
+          const inThumb = i >= thumbStart && i < thumbStart + thumb;
+          return <Text key={i} color="gray" dimColor={!inThumb}>{inThumb ? thumbChar(i - thumbStart, thumb) : '│'}</Text>;
+        })}
       </Box>}
     </Box>
     <Box width={width} borderStyle="single" borderColor="white" borderLeft={false} borderRight={false} borderTop={inputHeight >= 3} borderBottom={inputHeight >= 2} flexShrink={0}><Text wrap="truncate-start">{'> '}{commandInput ? <Text color="yellow">{safeText(input)}</Text> : safeText(input)}</Text></Box>
