@@ -1814,6 +1814,35 @@ it('多个工具调用按完成顺序入流，执行中同时显示运行中条�
   expect(lines.findIndex(line => line.includes('✓ ⇄ http_request'))).toBeLessThan(lines.findIndex(line => line.includes('⏺ ▤ db_query')));
 });
 
+it('Ctrl+O 打开转录面板，Esc 关闭；打开期间主提交排队', async () => {
+  const gate = deferred<void>();
+  const ui = render(<SessionApp options={toolOptions(async (_tokens, _signal, onProgress) => {
+    onProgress?.toolCall?.({ phase: 'start', name: 'db_query', category: 'db', summary: 'query=users', ok: false });
+    await gate.promise;
+    onProgress?.toolCall?.({ phase: 'end', name: 'db_query', category: 'db', summary: 'query=users', ok: true });
+    return { kind: 'log', code: 0, lines: ['完成'] };
+  })} />);
+  ui.stdin.write('/status'); ui.stdin.write(KEYS.enter);
+  await waitFor(() => frame(ui).includes('⏺ ▤ db_query query=users'));
+  ui.stdin.write('\u000f');
+  await waitFor(() => frame(ui).includes('转录视图'));
+  // 转录面板重渲静态流（含头部）并显示运行中工具。
+  expect(frame(ui)).toContain('AI Agent Command Line Client');
+  expect(frame(ui)).toContain('⏺ ▤ db_query query=users');
+  gate.resolve();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  // 面板打开期间命令完成：提交排队，面板中看不到。
+  expect(frame(ui)).not.toContain('退出码 0');
+  ui.stdin.write(KEYS.escape);
+  await waitFor(() => frame(ui).includes('退出码 0') && frame(ui).includes('✓ ▤ db_query'));
+  expect(frame(ui)).not.toContain('转录视图');
+  // 再次 Ctrl+O 可重新打开，Ctrl+O 也可关闭。
+  ui.stdin.write('\u000f');
+  await waitFor(() => frame(ui).includes('转录视图'));
+  ui.stdin.write('\u000f');
+  await waitFor(() => !frame(ui).includes('转录视图'));
+});
+
 it('不同分类的工具显示对应图标', async () => {
   const tools: Array<[string, ToolCallCategory, string]> = [
     ['browser_action', 'browser', '▣'], ['fixture_execute', 'fixture', '⚙'], ['profile_search', 'profile', '◈'],

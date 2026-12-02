@@ -283,7 +283,12 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
               : <Text key={i}>{safeText(m.content)}</Text>)}
             {btwRunning && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 旁支提问进行中</Text>}
             {busy && <Text color="gray" wrap="truncate-end">  {SPINNER[tick % SPINNER.length]} 主任务执行中 {Math.max(0, Math.floor((Date.now() - startedAt) / 1000))}s</Text>}
-          </> : null}
+          </>
+          // 转录视图：整屏重渲已提交静态流与运行中工具；面板打开期间的新提交排队等待关闭后补齐。
+          : <>
+            {stream.map(renderStreamItem)}
+            {runningTools.map((tool, i) => <Text key={`running-${i}`} color="gray" wrap="truncate-end">{`⏺ ${TOOL_ICONS[tool.category]} ${safeText(tool.name)}${tool.summary ? ` ${safeText(tool.summary)}` : ''}`}</Text>)}
+          </>}
         </Box>
       </Box>
       {isBtw && renderInput()}
@@ -686,10 +691,14 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
       else append('assistant', '使用 /exit 退出会话');
       return;
     }
-    // Ctrl+O 打开转录面板（Task 2 实现 transcript 内容）；面板打开期间不响应。
-    if (key.ctrl && value === 'o' && !panelRef.current) {
-      updatePanel({ kind: 'transcript' });
-      setPanelScrollUp(0);
+    // Ctrl+O 开关转录面板（Task 2 实现 transcript 内容）：未打开时打开并回到最新内容；
+    // 转录面板打开期间再次按下关闭并刷入排队提交；旁支面板保持仅 Esc 关闭。
+    if (key.ctrl && value === 'o' && (!panelRef.current || panelRef.current.kind === 'transcript')) {
+      if (panelRef.current) closePanel();
+      else {
+        updatePanel({ kind: 'transcript' });
+        setPanelScrollUp(0);
+      }
       return;
     }
     const idle = !busy && !operation.current;
