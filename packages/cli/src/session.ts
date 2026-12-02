@@ -221,7 +221,8 @@ export function createDispatcher(deps: CommandDependencies, session?: SessionSta
       // 无参数 /resume 交给界面交互选择：候选按更新时间排序，不可恢复项标记 disabled 供界面跳过。
       if (resume) return { kind: 'picker', title: '选择要恢复的会话（↑/↓ 选择，Enter 恢复，Esc 取消）', items: items.map(item => ({
         id: item.id,
-        label: `${formatSessionTime(item.updatedAt)}${displayText(item) ? ` ${displayText(item)}` : ''}`,
+        // 完整 UUID 置于末尾，便于直接用于 /resume <UUID> 与 /usage --session <UUID>。
+        label: `${formatSessionTime(item.updatedAt)}${displayText(item) ? ` ${displayText(item)}` : ''} ${item.id}`,
         badge: [item.id === session.currentId ? '当前' : undefined, item.readonly ? '只读' : undefined,
           item.diagnostics.length ? `诊断：${item.diagnostics.join('；')}` : undefined].filter(Boolean).join('，') || undefined,
         current: item.id === session.currentId,

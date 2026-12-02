@@ -527,6 +527,23 @@ it('/resume 交互选择标注当前与不可恢复会话', async () => {
   expect(byId.get(broken)).toMatchObject({ disabled: true });
 });
 
+it('/resume 交互选择在每项末尾显示完整会话 ID', async () => {
+  const { root } = await createProject();
+  const home = path.join(root, 'user');
+  const store = new SessionStore(root, home);
+  const titled = randomUUID(), untitled = randomUUID();
+  await store.append(titled, 0, { kind: 'begin', operation: 'chat', input: '原始输入内容' });
+  await store.saveTitle(titled, '登录验证');
+  await store.append(untitled, 0, { kind: 'begin', operation: 'chat', input: '无标题输入' });
+  const dispatch = createSlashDispatcher({ userConfigHome: home }, { currentId: randomUUID(), project: root, context: { turns: [] } });
+  const result = await dispatch(['resume'], new AbortController().signal);
+  if (result.kind !== 'picker') throw new Error('resume 应返回选择器');
+  const byId = new Map(result.items.map(item => [item.id, item]));
+  // 完整 UUID 便于直接复制到 /resume <UUID> 与 /usage --session <UUID>。
+  expect(byId.get(titled)?.label.endsWith(titled)).toBe(true);
+  expect(byId.get(untitled)?.label.endsWith(untitled)).toBe(true);
+});
+
 it('/sessions 与 /resume 列表按 UTC+8 显示会话时间', async () => {
   const { root } = await createProject();
   const home = path.join(root, 'user');
