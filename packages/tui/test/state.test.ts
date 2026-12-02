@@ -3,7 +3,7 @@ import YAML from 'yaml';
 import { Approvals, assertStoredProfileApproved, loadProfile } from '@crosscheck/core';
 import {
   ReviewSession, approveAllCases, approveAllClauses, approveCase, approveClause, approveProfileFile,
-  deleteCase, deleteClause, editCase, editClause, editProfileFile, listReviewModules,
+  deleteCase, deleteClause, editCase, editClause, editProfileFile, listReviewModuleRows, listReviewModules,
   loadCaseOverview, loadClauseRows, loadHomeSummary, loadProfileOverview, markClauseUnclear, revokeCase, revokeClause,
   revokeProfileFile, type EditorHost,
 } from '../src/index';
@@ -96,6 +96,30 @@ describe('条款', () => {
     await artifacts.saveCases('A', []);
     expect(await listReviewModules(session)).toEqual(['A', 'M', 'Z']);
     expect(await loadClauseRows(session, 'missing')).toEqual([]);
+  });
+
+  it('模块 active 条款全部确认后标记完成，空模块与用例列表不标记', async () => {
+    const { session, artifacts } = await createProject();
+    await artifacts.saveClauses('A', [clause(1), clause(2)]);
+    await artifacts.saveClauses('B', [clause(3), clause(4)]);
+    await artifacts.saveClauses('C', []);
+    await artifacts.saveClauses('D', [clause(5), clause(6, { status: 'unclear' })]);
+    await artifacts.saveCases('Z', []);
+    await approveClause(session, 'A', 'M-AC-1');
+    await approveClause(session, 'A', 'M-AC-2');
+    await approveClause(session, 'B', 'M-AC-3');
+    await approveClause(session, 'D', 'M-AC-5');
+    expect(await listReviewModuleRows(session, 'clauses')).toEqual([
+      { module: 'A', complete: true },
+      { module: 'B', complete: false },
+      { module: 'C', complete: false },
+      { module: 'D', complete: true },
+      { module: 'Z', complete: false },
+    ]);
+    // 用例审核列表不计算条款完成度，避免列表外观改变。
+    expect((await listReviewModuleRows(session, 'cases')).every((row) => !row.complete)).toBe(true);
+    await revokeClause(session, 'A', 'M-AC-1');
+    expect((await listReviewModuleRows(session, 'clauses')).find((row) => row.module === 'A')?.complete).toBe(false);
   });
 
   it('只确认 active、批量跳过已确认与非 active，unclear 撤销、删除持久化', async () => {

@@ -5,10 +5,31 @@ import type { EditorHost } from '../io/editor';
 import type { ReadonlyReviewContext, ReviewSession } from '../io/session';
 
 export interface ClauseRow { clause: Clause; approval: ApprovalState }
+export interface ReviewModuleRow { module: string; complete: boolean }
 
-export async function listReviewModules(session: ReadonlyReviewContext): Promise<string[]> {
+async function collectReviewModules(session: ReadonlyReviewContext): Promise<string[]> {
   const modules = [...await session.artifacts.listModules('requirements'), ...await session.artifacts.listModules('cases')];
   return [...new Set(modules)].sort();
+}
+
+export async function listReviewModules(session: ReadonlyReviewContext): Promise<string[]> {
+  return collectReviewModules(session);
+}
+
+/**
+ * 模块完成口径与批量确认一致：存在 active 条款且全部已确认；
+ * unclear/removed 不参与判断，空模块不算完成。仅条款审核计算完成度。
+ */
+export async function listReviewModuleRows(session: ReadonlyReviewContext, kind: 'clauses' | 'cases'): Promise<ReviewModuleRow[]> {
+  const modules = await collectReviewModules(session);
+  if (kind !== 'clauses') return modules.map((module) => ({ module, complete: false }));
+  return Promise.all(modules.map(async (module) => {
+    const active = (await session.artifacts.loadClauses(module)).filter((clause) => clause.status === 'active');
+    return {
+      module,
+      complete: active.length > 0 && active.every((clause) => session.approvals.state('clause', clause.id, clause) === 'approved'),
+    };
+  }));
 }
 
 export async function loadClauseRows(session: ReadonlyReviewContext, module: string): Promise<ClauseRow[]> {
