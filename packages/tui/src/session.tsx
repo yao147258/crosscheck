@@ -236,8 +236,18 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     const pending = queueRef.current.splice(0);
     if (pending.length) setStream((items) => [...items, ...pending]);
   };
-  const closePanel = () => { updatePanel(undefined); setPanelScrollUp(0); flushQueue(); };
-  const { write } = useStdout();
+  // 关闭面板：面板帧整屏覆盖过静态流，增量渲染不会自动恢复主对话显示（旧全屏路径由 ink
+  // 的 isLeavingFullscreen 清屏重放兜底，帧高错开 rows 后该路径不再触发）。重绘在面板关闭
+  // 提交后的 effect 里执行（pendingPanelRedraw 标记）：真清屏并重挂 Static，让整段主对话
+  // 连同面板打开期间排队补齐的条目重新打印。
+  const pendingPanelRedraw = useRef(false);
+  const closePanel = () => {
+    pendingPanelRedraw.current = true;
+    updatePanel(undefined);
+    setPanelScrollUp(0);
+    flushQueue();
+  };
+  const { write, stdout } = useStdout();
   // /clear 与 /resume 真清屏：擦除可视区与回滚缓冲区后从空白屏幕重开静态流；
   // 换 key 重挂 <Static> 重置其内部已渲染索引，让新列表全部重新打印。
   const clearScreen = (items: StreamItem[]) => {
@@ -246,13 +256,24 @@ export function SessionApp({ options }: { options: RunSessionOptions }) {
     setStream(items);
     setStreamEpoch((epoch) => epoch + 1);
   };
+  // 面板关闭重绘：清屏序列直接写原始 stdout——useStdout().write 会在写入后重放上一帧，
+  // 而此时上一帧仍是面板帧，会把旁支内容印进清屏后的输出。清屏后重挂 Static 重打主对话，
+  // 面板打开期间落入回滚缓冲区的零散滚动残留也随 3J 一并清掉。
+  useEffect(() => {
+    if (panel || !pendingPanelRedraw.current) return;
+    pendingPanelRedraw.current = false;
+    stdout.write('\u001b[2J\u001b[3J\u001b[H');
+    setStreamEpoch((epoch) => epoch + 1);
+  }, [panel]);
   // 输入完整有效指令时整段输入以黄色显示；未完成前缀与普通文本保持默认色。
   const commandInput = isSlashCommandInput(input, options.slashCommands);
   // 输入框渲染：活跃区与面板共用；不写终端最后一列（Windows 约束）。
   const renderInput = () => <Box width={width} borderStyle="single" borderColor="white" borderLeft={false} borderRight={false} borderTop={inputHeight >= 3} borderBottom={inputHeight >= 2} flexShrink={0}><Text wrap="truncate-start">{'> '}{commandInput ? <Text color="yellow">{safeText(input)}</Text> : safeText(input)}</Text></Box>;
-  // 面板几何：内容窗口高度 = 屏幕高度 - 标题与等待提示 - 输入区（btw）- 页脚。
-  const btwStreamHeight = Math.max(1, rows - 3 - inputHeight - hintHeight);
-  const transcriptStreamHeight = Math.max(1, rows - 3);
+  // 面板几何：内容窗口高度 = 屏幕高度 - 标题与等待提示 - 输入区（btw）- 页脚，再留 1 行余量。
+  // 面板帧高恰为终端 rows 时，ink 在 win32 上按全屏处理，每次渲染都清空可视区与回滚缓冲区
+  // 并全量重放静态输出；帧高压到 rows-1 错开该阈值，走增量渲染路径。
+  const btwStreamHeight = Math.max(1, rows - 4 - inputHeight - hintHeight);
+  const transcriptStreamHeight = Math.max(1, rows - 4);
   const panelStreamHeight = panel?.kind === 'btw' ? btwStreamHeight : transcriptStreamHeight;
   const panelContentHeight = panel?.kind === 'btw' ? btwContentHeight : panel?.kind === 'transcript' ? transcriptContentHeight : 0;
   const panelMaxScroll = Math.max(0, panelContentHeight - panelStreamHeight);

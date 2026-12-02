@@ -101,9 +101,10 @@ it('旁支面板整屏覆盖主对话，Esc 关闭后不再显示旁支内容', 
     await waitFor(() => terminalSnapshot(ui.writes()).lines.some(line => line.includes('主回答')));
     ui.stdin.write('/btw 旁支问题'); ui.stdin.write(KEYS.enter);
     await waitFor(() => terminalSnapshot(ui.writes()).lines.some(line => line.includes('旁支回答')));
-    // 面板整屏覆盖：屏幕上看不到主对话内容，但能看到等待提示。
+    // 面板整屏覆盖主对话：面板体（标题行及以下）看不到主对话内容，但能看到等待提示。
+    // 面板帧高为 rows-1（错开 ink win32 全屏重放阈值），面板独占屏幕，静态流不参与面板帧。
     let screen = terminalSnapshot(ui.writes());
-    expect(screen.lines.some(line => line.includes('主回答'))).toBe(false);
+    expect(screen.lines.slice(1).some(line => line.includes('主回答'))).toBe(false);
     expect(screen.lines.some(line => line.includes('后台更新等待中'))).toBe(true);
     ui.stdin.write(KEYS.escape);
     await waitFor(() => terminalSnapshot(ui.writes()).lines.some(line => line.includes('主回答')));
