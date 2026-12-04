@@ -14,7 +14,7 @@ import { selectSubAgentTools, spawnSubAgent, SUBAGENT_NOTICE, type ParentContext
 
 export const FINISH_TOOL = 'finish';
 export const REPORT_BLOCKED_TOOL = 'report_blocked';
-const STAGE_LABELS: Record<Stage, string> = { extract: '分析', plan: '规划', prepare: '准备', execute: '执行', review: '复核' };
+const STAGE_LABELS: Record<Stage, string> = { extract: '分析', plan: '规划', prepare: '准备', execute: '执行', review: '复核', repair: '修复' };
 const ReportBlockedInput = z.object({ reason: z.string().min(1) });
 
 export type BlockReason = 'budget' | 'invalid-output' | 'reported' | 'interrupted' | 'model-error';
