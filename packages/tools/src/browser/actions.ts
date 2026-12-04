@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { Locator, Page } from 'playwright';
-import { EnvRefSchema, TraceLocatorSchema } from '@crosscheck/core';
+import { EnvRefSchema, TraceLocatorSchema, type Observation } from '@crosscheck/core';
 import type { EvidenceStore } from '../evidence/store';
 import type { EvidenceRedactor } from '../evidence/redactor';
 import type { EvidenceMeta } from '../network/http-client';
@@ -169,6 +169,39 @@ export class BrowserHost {
     if (failure) throw new BrowserOperationError('browser', `浏览器 ${action.kind} 操作或采证失败（原始诊断已省略）`, evidenceIds);
     return { evidenceIds, summary: { kind: action.kind, url: this.options.redactor.url(session.page.url()), status: 'success' } };
   }
+  /** scripted 断言观测：元素存在/可见/文本。采证失败不吞观察值——确定性求值优先于证据完整性。 */
+  async observeElement(locator: TraceLocator, meta: EvidenceMeta, signal: AbortSignal): Promise<{ evidenceIds: string[]; observation: Observation }> {
+    if (signal.aborted) throw new BrowserOperationError('cancelled', '浏览器操作已取消', []);
+    const session = await this.getSession(signal);
+    const handle = locate(session.page, locator);
+    let count = 0;
+    try { count = await handle.count(); } catch { count = 0; }
+    const exists = count > 0;
+    let visible = false, text: string | null = null;
+    const evidenceIds: string[] = [];
+    if (exists) {
+      const first = handle.first();
+      try { visible = await first.isVisible(); } catch { visible = false; }
+      try { text = await first.innerText(); } catch { text = null; }
+    }
+    try {
+      const cookies = await session.context.cookies();
+      this.options.redactor.addSecrets(cookies.map(cookie => cookie.value));
+      for (const work of this.beforeCapture) await work();
+      const observed = await capturePage(session.page, this.options.redactor, this.options.screenshotMasks);
+      evidenceIds.push((await this.options.evidence.saveDom(observed.dom, meta)).id);
+      evidenceIds.push((await this.options.evidence.saveScreenshot(observed.screenshot, meta)).id);
+    } catch { /* 采证失败不吞观察值 */ }
+    return { evidenceIds, observation: { kind: 'element', exists, visible, text: text === null ? null : this.options.redactor.value(text) as string } };
+  }
+
+  /** scripted 断言观测：当前页面地址（不求值 DOM，不采证） */
+  async observeUrl(meta: EvidenceMeta, signal: AbortSignal): Promise<{ evidenceIds: string[]; observation: Observation }> {
+    if (signal.aborted) throw new BrowserOperationError('cancelled', '浏览器操作已取消', []);
+    const session = await this.getSession(signal);
+    return { evidenceIds: [], observation: { kind: 'url', url: this.options.redactor.url(session.page.url()) } };
+  }
+
   close(): Promise<void> {
     if (this.closing) return this.closing;
     this.closed = true;
