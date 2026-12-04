@@ -5,7 +5,22 @@ import { handleConfirm, type PendingConfirm } from '../confirm';
 import { ActionContext, useReview } from '../context';
 import { useAction, useEditorPause, useLoader } from '../hooks';
 import { navKey, type Nav } from '../routes';
-import { approveAllCases, approveCase, deleteCase, editCase, loadCaseOverview, revokeCase, type CaseRow } from '../state/cases';
+import { approveAllCases, approveCase, deleteCase, describeAssertion, describeStep, editCase, loadCaseOverview, revokeCase, type CaseRow } from '../state/cases';
+import { isScriptedCase, type TestCase } from '@crosscheck/core';
+
+/** 步骤与预期行按用例形态分支：scripted 渲染结构化步骤与断言，ai 渲染步骤文本与证据类型。 */
+function caseLines(testCase: TestCase): string[] {
+  if (isScriptedCase(testCase)) {
+    return [
+      ...testCase.steps.map((step, i) => `${i + 1}. ${describeStep(step)}`),
+      ...testCase.expectations.flatMap((e) => [`${e.id} ${e.text}`, `断言 ${describeAssertion(e.assert)}`]),
+    ];
+  }
+  return [
+    ...testCase.steps.map((step, i) => `${i + 1}. ${step}`),
+    ...testCase.expectations.flatMap((e) => [`${e.id} ${e.text}`, `证据 ${e.evidence.join(', ')}`]),
+  ];
+}
 
 export function CasesView({ nav, module }: { nav: Nav; module: string }) {
   const { session, editor } = useReview();
@@ -24,7 +39,7 @@ export function CasesView({ nav, module }: { nav: Nav; module: string }) {
   const push = (id: string) => {
     const r = byId.get(id)!;
     ordered.push(r);
-    items.push({ key: id, label: `${id} ${APPROVAL_LABEL[r.approval]} · 覆盖 ${r.testCase.covers.join(', ')}`, color: APPROVAL_COLOR[r.approval] });
+    items.push({ key: id, label: `${id} ${APPROVAL_LABEL[r.approval]} · ${isScriptedCase(r.testCase) ? '确定性' : '双模型'} · 覆盖 ${r.testCase.covers.join(', ')}`, color: APPROVAL_COLOR[r.approval] });
   };
   for (const group of data?.groups ?? []) {
     items.push({ key: `h:${group.clauseId}`, label: `▸ ${group.clauseId}`, header: true, color: data?.coverage.uncovered.includes(group.clauseId) ? 'yellow' : undefined });
@@ -60,8 +75,7 @@ export function CasesView({ nav, module }: { nav: Nav; module: string }) {
       `${row.testCase.id} ${APPROVAL_LABEL[row.approval]}`,
       `覆盖 ${row.testCase.covers.join(', ')}`,
       `角色 ${row.testCase.actor} · 夹具 ${row.testCase.fixtures.join(', ') || '无'}`,
-      ...row.testCase.steps.map((step, i) => `${i + 1}. ${step}`),
-      ...row.testCase.expectations.flatMap((e) => [`${e.id} ${e.text}`, `证据 ${e.evidence.join(', ')}`]),
+      ...caseLines(row.testCase),
     ]} />
   );
   const cov = data?.coverage;
@@ -76,8 +90,7 @@ export function CasesView({ nav, module }: { nav: Nav; module: string }) {
         {row && (
           <Box flexDirection="column" flexShrink={0}>
             <Text wrap={compact ? 'truncate-end' : 'wrap'}>角色 {row.testCase.actor} · 夹具 {row.testCase.fixtures.join(', ') || '无'}</Text>
-            {row.testCase.steps.map((step, i) => <Text key={`s${i}`} wrap={compact ? 'truncate-end' : 'wrap'}>{i + 1}. {step}</Text>)}
-            {row.testCase.expectations.map((e) => <Text key={e.id} dimColor wrap={compact ? 'truncate-end' : 'wrap'}>{e.id} {e.text} [{e.evidence.join(', ')}]</Text>)}
+            {caseLines(row.testCase).map((line, i) => <Text key={`l${i}`} dimColor wrap={compact ? 'truncate-end' : 'wrap'}>{line}</Text>)}
           </Box>
         )}
       </Box>

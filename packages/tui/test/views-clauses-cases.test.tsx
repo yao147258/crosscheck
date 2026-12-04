@@ -1,4 +1,4 @@
-import { Approvals } from '@crosscheck/core';
+import { Approvals, TestCaseSchema } from '@crosscheck/core';
 import { Text } from 'ink';
 import { cleanup, render } from 'ink-testing-library';
 import { act, useState } from 'react';
@@ -134,7 +134,8 @@ describe('用例审核', () => {
     expect(frame(ui)).toContain('› M-TC-1');
     expect(frame(ui)).toContain('角色 guest · 夹具 种子数据');
     expect(frame(ui)).toContain('1. 检查接口');
-    expect(frame(ui)).toContain('E1 值为 ok [network]');
+    expect(frame(ui)).toContain('E1 值为 ok');
+    expect(frame(ui)).toContain('证据 network');
     ui.stdin.write('a');
     await waitForAction(ui, '已确认 M-TC-1', 'M-TC-1');
     expect(frame(ui)).toContain('覆盖率 1/2');
@@ -149,6 +150,30 @@ describe('用例审核', () => {
     ui.stdin.write('a');
     await waitFor(() => frame(ui).includes('覆盖率 1/2') && frame(ui).includes('› M-TC-2'));
     expect((await Approvals.load(artifacts)).record('case', 'M-TC-2')).toBeDefined();
+  });
+
+  it('scripted 用例列表标记确定性并渲染结构化步骤与断言', async () => {
+    const { session, artifacts } = await createProject();
+    await artifacts.saveClauses('M', [clause(1)]);
+    await artifacts.saveCases('M', [TestCaseSchema.parse({
+      mode: 'scripted', id: 'M-TC-9', covers: ['M-AC-1'], actor: 'guest', fixtures: [],
+      steps: [
+        { kind: 'navigate', url: '/cart' },
+        { kind: 'fill', locator: { strategy: 'testId', value: 'qty' }, env: 'QTY' },
+        { kind: 'apiRequest', operation: '下单', as: 'order' },
+        { kind: 'assert', assertionIds: ['A1'] },
+      ],
+      expectations: [{ id: 'E1', text: '角标为 2', assert: { id: 'A1', target: { kind: 'element', locator: { strategy: 'css', value: '.badge' } }, operator: 'text_equals', expected: '2' } }],
+    })]);
+    const ui = render(<App env={{ session, editor, open }} initial={{ name: 'cases', module: 'M' }} />);
+    await waitFor(() => frame(ui).includes('› M-TC-9'));
+    expect(frame(ui)).toContain('未确认 · 确定性 · 覆盖 M-AC-1');
+    expect(frame(ui)).toContain('1. 导航 /cart');
+    expect(frame(ui)).toContain('2. 填写 testId:qty ← 环境变量 QTY');
+    expect(frame(ui)).toContain('3. 请求操作 下单 → order');
+    expect(frame(ui)).toContain('4. 求值断言 A1');
+    expect(frame(ui)).toContain('E1 角标为 2');
+    expect(frame(ui)).toContain('断言 [element css=.badge] text_equals 2');
   });
 
   it('未确认条款归入其他组且禁止确认，批量跳过不可确认用例，编辑使覆盖失效', async () => {
