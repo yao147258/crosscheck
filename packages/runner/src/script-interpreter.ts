@@ -16,7 +16,7 @@ import {
   type BrowserHost,
   type EvidenceMeta,
   type EvidenceStore,
-  type HttpClient,
+  type HttpClientFacade,
   type PostgresReader,
 } from '@crosscheck/tools';
 
@@ -26,7 +26,8 @@ import {
  */
 export interface InterpreterDeps {
   browser: BrowserHost;
-  client: HttpClient;
+  /** 与 executor http 工具同一套认证后客户端（HttpClientFacade）；解释器只调用 request */
+  client: HttpClientFacade;
   reader: PostgresReader;
   store: EvidenceStore;
   baseURL: string;
