@@ -63,6 +63,10 @@ const executor = new MockLanguageModelV4({ doGenerate: async opts => {
 const reviewer = new MockLanguageModelV4({ doGenerate: async opts => {
   const serialized = JSON.stringify(opts);
   if (serialized.includes('EXECUTOR_ONLY_SENTINEL_1001')) throw new Error('盲审隔离失败');
+  // scripted 用例的质量审查回合：无工具，只提交证据充分性与脚本缺陷意见，不改写求值。
+  if (serialized.includes('独立质量审查员')) {
+    return scriptedModel([{ toolCalls: [{ name: 'finish', input: { perAssertion: [{ assertionId: 'A1', evidenceSufficient: true }], scriptConcerns: [] } }] }]).doGenerate(opts);
+  }
   if (mode.startsWith('browser-')) {
     if (opts.tools?.some(tool => !['finish', 'report_blocked'].includes(tool.name))) throw new Error('reviewer 获得业务工具');
     return scriptedModel([finish(mode === 'browser-disputed' ? 'fail' : 'pass', browserEvidence(opts.prompt, 'reviewer'), '独立观察真实 PNG 与成功 DOM')]).doGenerate(opts);

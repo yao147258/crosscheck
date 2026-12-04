@@ -164,4 +164,70 @@ describe.skipIf(process.env.CROSSCHECK_REAL_BROWSER !== '1')('构建 CLI 真实 
       expect(rebuilt.stdout).toContain('报告'); expect(await readFile(htmlPath, 'utf8')).toBe(html);
     }
   });
+  it('scripted：真实动作确定性求值、零双模型调用与判定来源标注一致', async () => {
+    // 独立最小站点：导航后静态成功页，断言 #result 文本。
+    const base = await serve((req, res) => {
+      if (req.url === '/health') { res.setHeader('Content-Type', 'application/json'); res.end('{}'); return; }
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.end('<p id="result">保存成功 CLI_BROWSER_DONE</p>');
+    });
+    const root = await mkdtemp(path.join(tmpdir(), 'browser-scripted-')); roots.push(root);
+    const artifacts = new ArtifactStore(root);
+    const userHome = path.join(root, 'user'); await mkdir(path.join(userHome, '.crosscheck'), { recursive: true });
+    await writeFile(path.join(userHome, '.crosscheck', 'config.yaml'), JSON.stringify({
+      models: { extractor: 'mock:x', planner: 'mock:p', executor: 'mock:executor', reviewer: 'mock:reviewer' },
+      providers: { mock: { type: 'openai', baseURL: 'https://example.invalid/v1', apiKey: 'fixture-key' } },
+    }));
+    await artifacts.writeYaml('config.yaml', { defaultEnvironment: 'local', budget: { perCase: { steps: 20, tokens: 100000, minutes: 1 } } });
+    const files = {
+      'environments.yaml': { version: 1, environments: { local: { baseURL: base, healthcheck: `${base}/health`, reset: null } } },
+      'auth.yaml': { version: 1, actors: { guest: { kind: 'anonymous' } } },
+      'api-catalog.yaml': { version: 1, operations: {} }, 'pages.yaml': { version: 1, pages: {} },
+      'data-model.yaml': { version: 1, queries: {} }, 'fixtures.yaml': { version: 1, fixtures: {} },
+      'guardrails.yaml': { allowedHosts: [new URL(base).host] },
+    };
+    for (const [name, value] of Object.entries(files)) await artifacts.writeYaml(`system/${name}`, value);
+    const clause = ClauseSchema.parse({ id: 'M-AC-1', text: '保存后页面显示成功。', source: { file: '需求.md', line: 1, excerpt: '保存后页面显示成功' } });
+    const tc = TestCaseSchema.parse({
+      mode: 'scripted', id: 'M-TC-1', covers: [clause.id], actor: 'guest', fixtures: [],
+      steps: [{ kind: 'navigate', url: '/done' }, { kind: 'assert', assertionIds: ['A1'] }],
+      expectations: [{ id: 'E1', text: '页面显示保存成功', assert: { id: 'A1', target: { kind: 'element', locator: { strategy: 'css', value: '#result' } }, operator: 'text_equals', expected: '保存成功 CLI_BROWSER_DONE' } }],
+    });
+    await artifacts.saveClauses('M', [clause]); await artifacts.saveCases('M', [tc]);
+    const approvals = Approvals.empty();
+    for (const [name, value] of Object.entries(await loadProfile(artifacts))) approvals.approve('profile', name, value, '测试人工');
+    approvals.approve('clause', clause.id, clause, '测试人工'); approvals.approveCase(tc, [clause], '测试人工'); await approvals.save(artifacts);
+    let actualCode = 0, stdout = '';
+    try {
+      stdout = (await exec(process.execPath, [harness, 'run', '--project', root], {
+        cwd: repo, env: { ...process.env, USERPROFILE: userHome, HOME: userHome, CROSSCHECK_TEST_MODE: 'scripted-browser', CROSSCHECK_TEST_BASE: base }, timeout: 20000,
+      })).stdout;
+    } catch (error: any) {
+      if (typeof error.code !== 'number') throw error;
+      actualCode = error.code; stdout = error.stdout;
+    }
+    expect(actualCode, stdout).toBe(0);
+    const runId = (await artifacts.list('runs'))[0]!;
+    const result = await artifacts.readJson(`runs/${runId}/results.json`, RunResultSchema);
+    expect(result?.status, stdout).toBe('PASS');
+    expect(result?.cases[0]).toMatchObject({ mode: 'scripted', status: 'PASS', complete: true });
+    const expectation = result!.cases[0]!.expectations[0]!;
+    if (expectation.determination !== 'deterministic') throw new Error('scripted 预期应为 deterministic 形态');
+    expect(expectation).toMatchObject({ status: 'PASS', engine: { assertionId: 'A1', verdict: 'PASS' } });
+    expect(expectation.engine.evidenceIds.length).toBeGreaterThan(0);
+    // 确定性求值引用的证据可装载且为观测证据；质量审查不降级状态。
+    const attempt = `runs/${runId}/cases/M-TC-1/attempts/1`;
+    const records = (await artifacts.readJson(`${attempt}/evidence/index.json`, EvidenceRecordSchema.array()))!;
+    const index = new Map(records.map(record => [record.id, record]));
+    for (const id of expectation.engine.evidenceIds) expect(['dom', 'screenshot']).toContain(index.get(id)?.type);
+    // scripted 正常执行零 executor/reviewer 双模型判定；唯一模型调用是质量审查。
+    expect(stdout).not.toContain('BROWSER_RECEIPT');
+    const xml = (await artifacts.readBytes(`runs/${runId}/junit.xml`))!.toString();
+    expect(xml).toContain('name="status" value="PASS"'); expect(xml).not.toContain('<skipped'); expect(xml).not.toContain('<failure');
+    expect(xml).toContain('scripted');
+    const html = await readFile(artifacts.resolve(`runs/${runId}/report/index.html`), 'utf8');
+    expect(html).toContain('确定性裁决'); expect(html).not.toContain('双模型裁决');
+    expect(html).not.toMatch(/<script|<svg/i);
+    await assertNoSecret(root);
+  });
 });
