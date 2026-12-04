@@ -3,8 +3,10 @@ import type { ExpectationStatus, Judgement } from '../schema/verdict';
 export const SEVERITY: Record<ExpectationStatus, number> = {
   PASS: 0,
   UNCLEAR: 1,
+  UNRESOLVED: 1,
   DISPUTED: 2,
-  FAIL: 3,
+  ERROR: 3,
+  FAIL: 4,
   BLOCKED: 4,
 };
 

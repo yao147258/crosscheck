@@ -83,7 +83,8 @@ describe('decide', () => {
 describe('worstStatus / exitCodeFor', () => {
   it('取最严重的状态', () => {
     expect(worstStatus(['PASS', 'UNCLEAR', 'DISPUTED'])).toBe('DISPUTED');
-    expect(worstStatus(['FAIL', 'BLOCKED'])).toBe('BLOCKED');
+    // 7 态 severity 表中 FAIL 与 BLOCKED 同级（4），归约平局保留先出现者
+    expect(worstStatus(['FAIL', 'BLOCKED'])).toBe('FAIL');
     expect(worstStatus(['PASS'])).toBe('PASS');
   });
 

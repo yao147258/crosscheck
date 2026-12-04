@@ -3,7 +3,7 @@ import { CaseIdSchema } from './artifacts';
 import { DigestSchema, RuntimeIdSchema } from './evidence';
 import { ProfileNameSchema } from './profile';
 import { BudgetLimitsSchema } from './config';
-import { ExpectationStatusSchema, JudgementSchema } from './verdict';
+import { EngineResultSchema, ExpectationStatusSchema, JudgementSchema, ReviewFindingSchema } from './verdict';
 import { decide, worstStatus } from '../verdict/consensus';
 
 export const RunManifestSchema = z.object({
@@ -32,8 +32,10 @@ export const CaseBudgetSchema = z.strictObject({ limits: BudgetLimitsSchema, use
 });
 export type BudgetUsage = z.infer<typeof BudgetUsageSchema>;
 export type CaseBudget = z.infer<typeof CaseBudgetSchema>;
-export const ExpectationResultSchema = z.object({
+/** dual-model 形态：executor 与独立 reviewer 双模型判定（原有行为原样保留） */
+const DualModelResultSchema = z.object({
   expectationId: z.string().regex(/^E\d+$/),
+  determination: z.literal('dual-model'),
   executor: JudgementSchema.nullable(),
   reviewer: JudgementSchema.nullable(),
   status: ExpectationStatusSchema,
@@ -41,6 +43,23 @@ export const ExpectationResultSchema = z.object({
   for (const judgement of [value.executor, value.reviewer]) if (judgement && judgement.expectationId !== value.expectationId) ctx.addIssue({ code: 'custom', message: '双方判定必须对应同一预期' });
   if (decide(value.executor, value.reviewer) !== value.status) ctx.addIssue({ code: 'custom', message: '预期状态与双方判定不一致' });
 });
+
+/** deterministic 形态：引擎确定性求值 + 可选 reviewer 复核（deriveDeterministicStatus 规则内联校验） */
+const DeterministicResultSchema = z.strictObject({
+  expectationId: z.string().regex(/^E\d+$/),
+  determination: z.literal('deterministic'),
+  engine: EngineResultSchema,
+  status: ExpectationStatusSchema,
+  reviewFinding: ReviewFindingSchema.optional(),
+}).superRefine((value, ctx) => {
+  const issue = (message: string) => ctx.addIssue({ code: 'custom', message });
+  if (!['PASS', 'FAIL', 'ERROR', 'UNRESOLVED'].includes(value.status)) { issue('确定性判定只允许 PASS/FAIL/ERROR/UNRESOLVED'); return; }
+  const insufficient = value.reviewFinding?.perAssertion.some((a) => a.assertionId === value.engine.assertionId && a.evidenceSufficient === false) ?? false;
+  if (insufficient && value.status !== 'UNRESOLVED') issue('reviewer 判定证据不足时状态必须为 UNRESOLVED');
+  if (!insufficient && value.status !== value.engine.verdict) issue('状态必须与确定性求值一致');
+});
+
+export const ExpectationResultSchema = z.discriminatedUnion('determination', [DualModelResultSchema, DeterministicResultSchema]);
 export type ExpectationResult = z.infer<typeof ExpectationResultSchema>;
 export const CaseResultSchema = z.object({
   runId: RuntimeIdSchema,
@@ -52,6 +71,8 @@ export const CaseResultSchema = z.object({
   complete: z.boolean(),
   status: ExpectationStatusSchema,
   expectations: z.array(ExpectationResultSchema),
+  mode: z.enum(['ai', 'scripted']).optional(),
+  stepErrors: z.array(z.strictObject({ step: z.number().int().nonnegative(), kind: z.string().min(1), message: z.string() })).optional(),
   usage: UsageSchema,
   reliability: z.object({ attempts: z.number().int().nonnegative(), errors: z.array(z.string()) }),
   suggestions: z.array(z.string()),
@@ -61,6 +82,7 @@ export const CaseResultSchema = z.object({
   if (Date.parse(value.end) < Date.parse(value.start)) ctx.addIssue({ code: 'custom', message: '用例结束时间不能早于开始时间' });
   if (new Set(value.expectations.map((e) => e.expectationId)).size !== value.expectations.length) ctx.addIssue({ code: 'custom', message: '预期结果 ID 重复' });
   if (value.complete && value.expectations.length === 0) ctx.addIssue({ code: 'custom', message: '完整用例结果不能缺少预期' });
+  if (value.mode === 'scripted' && (value.stepErrors?.length ?? 0) > 0 && value.status === 'PASS') ctx.addIssue({ code: 'custom', message: 'scripted 用例存在步骤失败时状态不能为 PASS' });
   const expected = value.complete ? worstStatus(value.expectations.map((e) => e.status)) : 'BLOCKED';
   if (value.status !== expected) ctx.addIssue({ code: 'custom', message: '用例状态与完成情况或预期结果不一致' });
 });
