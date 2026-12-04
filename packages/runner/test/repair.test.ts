@@ -1,5 +1,5 @@
 import { BudgetTracker, type Step } from '@crosscheck/core';
-import { defineTool, grantTools, type AgentTool, type ToolCategory } from '@crosscheck/agent';
+import { defineTool, grantTools, type AgentTool, type ModelAttempt, type ToolCategory } from '@crosscheck/agent';
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { scriptedModel, type ScriptStep } from '../../agent/src/testing/scripted-model';
@@ -80,5 +80,15 @@ describe('受限修复回合', () => {
       { toolCalls: [{ name: 'finish', input: { outcome: 'recovered', note: '' } }] },
     ]));
     expect(r).toMatchObject({ status: 'blocked', reason: 'invalid-output' });
+  });
+
+  it('透传的 onModelAttempt 在每次模型调用终结时被调用', async () => {
+    const onModelAttempt = vi.fn(async (_attempt: ModelAttempt) => {});
+    const onToolCall = vi.fn(async () => {});
+    const model = scriptedModel([{ toolCalls: [{ name: 'finish', input: { outcome: 'recovered', note: '已恢复' } }] }]);
+    const r = await runRepairEpisode(repairOptions([], { models: [{ ref: 'mock:a', model }], onModelAttempt, onToolCall }));
+    expect(r.status).toBe('done');
+    expect(onModelAttempt).toHaveBeenCalled();
+    expect(onModelAttempt.mock.calls[0]![0]).toMatchObject({ ref: 'mock:a', status: 'success' });
   });
 });

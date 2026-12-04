@@ -88,6 +88,7 @@ export async function executeCase(artifacts: ArtifactStore, run: RunStore, input
   // scripted 路径状态：runScript 返回前保持空表（中断/宿主异常时按全 UNRESOLVED 组装，用例状态由 complete 决定）
   let script: ScriptRun = { engine: new Map(), stepErrors: [] };
   let reviewFinding: ReviewFinding | undefined;
+  let repairEpisodesUsed = 0;
   const check = () => {
     if (external.aborted) throw new PreparationBlocked('执行被中断');
     const exhausted = budget.exhausted();
@@ -208,24 +209,30 @@ export async function executeCase(artifacts: ArtifactStore, run: RunStore, input
           operations: input.profile['api-catalog.yaml'].operations,
           check, signal, audit, nextMeta,
           repair: async ({ stepIndex, step, error }) => {
-            // 修复回合只修执行：无 db 工具、无判定输出；模型/预算/用量与主流程同一套。
+            // 修复回合只修执行：无 db 工具、无判定输出；模型/预算/用量/审计与主流程同一套（§4.2）。
+            // 用量经 onModelAttempt → onUsage 记账，不再直接传 onUsage（会重复计量）。
+            repairEpisodesUsed++;
             const result = await runRepairEpisode({
               models: executeModels, budget, signal, resilience: options.resilience,
               usageObserver: executorHost.usageObserver, usageObservationScope: options.usageObservationScope,
+              onModelAttempt, onToolCall: common.onToolCall,
               tools: wrap(grantTools('repair', [...createHttpTools(preparation.session.client, nextMeta), ...createBrowserTools(browser, nextMeta), ...createProfileTools(input.profile, {}, redactor)]).granted),
               evidencePresenter: presenter, onEvidencePresented,
               failed: { stepIndex, step, error },
               baseURL: environment.baseURL,
             });
             addAgent('repair', result);
+            reliability.errors.push(`repair-episode:${repairEpisodesUsed}`);
             return result.status === 'done' && result.output.outcome === 'recovered';
           },
         }, { repairEpisodes: input.config.execution.repairEpisodes });
         check();
         // reviewer 质量审查（§5.4）：盲审无工具，只审证据充分性与脚本/断言设计缺陷，不改写确定性结果。
+        // 呈现给 reviewer 的求值记录是清洗副本；script.engine 保持落盘原值不被污染。
         phase = 'review';
         await refresh();
-        const reviewed = await runAgent({ ...reviewerHost, stage: 'review', system: SCRIPTED_REVIEW_SYSTEM, messages: buildScriptedReviewInput(input.clauses.filter(c => stc.covers.includes(c.id)), stc, script.engine, required), tools: [], output: ScriptedReviewOutputSchema, outputSchema: ScriptedReviewOutputSchema, validateOutput: value => validateScriptedReview(value, stc), evidencePresenter: presenter, onEvidencePresented, requiredEvidenceIds: required });
+        const reviewEngine = new Map([...script.engine].map(([id, r]) => [id, { ...r, detail: redactor.displayText(r.detail) }]));
+        const reviewed = await runAgent({ ...reviewerHost, stage: 'review', system: SCRIPTED_REVIEW_SYSTEM, messages: buildScriptedReviewInput(input.clauses.filter(c => stc.covers.includes(c.id)), stc, reviewEngine, required), tools: [], output: ScriptedReviewOutputSchema, outputSchema: ScriptedReviewOutputSchema, validateOutput: value => validateScriptedReview(value, stc), evidencePresenter: presenter, onEvidencePresented, requiredEvidenceIds: required });
         addAgent('review', reviewed);
         if (reviewed.status === 'done') reviewFinding = reviewed.output;
         else reason = `独立复核缺失：${reviewed.detail}`;
@@ -287,7 +294,7 @@ export async function executeCase(artifacts: ArtifactStore, run: RunStore, input
     reliability: { ...result.reliability, errors: result.reliability.errors.map(redactor.displayText) },
     suggestions: result.suggestions.map(redactor.displayText), drift: result.drift.map(redactor.displayText),
     expectations: result.expectations.map(e => 'engine' in e
-      ? { ...e, engine: { ...e.engine, detail: redactor.displayText(e.engine.detail) } }
+      ? { ...e, engine: { ...e.engine, detail: redactor.displayText(e.engine.detail) }, ...(e.reviewFinding ? { reviewFinding: { ...e.reviewFinding, perAssertion: e.reviewFinding.perAssertion.map(a => ({ ...a, ...(a.concern === undefined ? {} : { concern: redactor.displayText(a.concern) }) })), scriptConcerns: e.reviewFinding.scriptConcerns.map(redactor.displayText) } } : {}) }
       : { ...e, executor: e.executor ? { ...e.executor, reasoning: redactor.displayText(e.executor.reasoning) } : null, reviewer: e.reviewer ? { ...e.reviewer, reasoning: redactor.displayText(e.reviewer.reasoning) } : null }) };
   const committed = await run.commitCase(cleaned, trace.map(event => store.sanitizeTrace(event)), await records(), external);
   return { result: committed, ...(hostError ? { hostError } : {}) };

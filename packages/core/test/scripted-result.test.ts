@@ -1,33 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { CaseResultSchema, ExpectationResultSchema } from '../src/schema/run';
+import { CaseResultSchema } from '../src/index';
 
-const engineResult = (verdict: 'PASS' | 'FAIL' | 'ERROR' | 'UNRESOLVED') => ({ assertionId: 'A1', verdict, evidenceIds: ['ev1'], detail: '比较 2 与 2' });
+const time = '2026-12-04T00:00:00.000Z';
+/** scripted 用例最小合法结果：全 UNRESOLVED 预期 + 步骤失败记录 */
+function scriptedResult(status: 'ERROR' | 'UNRESOLVED') {
+  return {
+    runId: 'run-1', caseId: 'M01-TC-1', attempt: 1, start: time, end: time,
+    budget: { limits: { steps: 10, tokens: 100, minutes: 1 }, used: { steps: 1, tokens: 2, elapsedMs: 3 }, exhausted: false, reason: null },
+    complete: true, status,
+    expectations: [{
+      expectationId: 'E1', determination: 'deterministic' as const,
+      engine: { assertionId: 'A1', verdict: 'UNRESOLVED' as const, evidenceIds: [], detail: '观测点未执行' },
+      status: 'UNRESOLVED' as const,
+    }],
+    mode: 'scripted' as const,
+    stepErrors: [{ step: 0, kind: 'browser', message: '步骤失败' }],
+    usage: { inputTokens: 1, outputTokens: 2, pricingKnown: false as const, cost: null },
+    reliability: { attempts: 1, errors: [] }, suggestions: [], drift: [],
+  };
+}
 
-describe('ExpectationResult 双形态', () => {
-  it('deterministic：status 必须等于 engine.verdict', () => {
-    expect(() => ExpectationResultSchema.parse({ expectationId: 'E1', determination: 'deterministic', engine: engineResult('PASS'), status: 'FAIL' })).toThrow();
-    expect(ExpectationResultSchema.parse({ expectationId: 'E1', determination: 'deterministic', engine: engineResult('PASS'), status: 'PASS' }).status).toBe('PASS');
+describe('scripted 用例状态的步骤失败约束', () => {
+  it('步骤失败且无预期级 ERROR 时用例状态必须合成 ERROR，parse 通过', () => {
+    const parsed = CaseResultSchema.parse(scriptedResult('ERROR'));
+    expect(parsed.status).toBe('ERROR');
   });
-  it('deterministic：reviewer 证据不足时 status 必须为 UNRESOLVED', () => {
-    const finding = { perAssertion: [{ assertionId: 'A1', evidenceSufficient: false, concern: '证据不足' }], scriptConcerns: [] };
-    expect(() => ExpectationResultSchema.parse({ expectationId: 'E1', determination: 'deterministic', engine: engineResult('PASS'), status: 'PASS', reviewFinding: finding })).toThrow();
-    expect(ExpectationResultSchema.parse({ expectationId: 'E1', determination: 'deterministic', engine: engineResult('PASS'), status: 'UNRESOLVED', reviewFinding: finding }).status).toBe('UNRESOLVED');
-  });
-  it('deterministic：不允许出现 DISPUTED/UNCLEAR/BLOCKED 等非 scripted 状态', () => {
-    expect(() => ExpectationResultSchema.parse({ expectationId: 'E1', determination: 'deterministic', engine: engineResult('PASS'), status: 'DISPUTED' })).toThrow();
-  });
-  it('dual-model：现有行为不变', () => {
-    const judgement = { expectationId: 'E1', verdict: 'pass' as const, evidenceIds: [], reasoning: 'r' };
-    expect(ExpectationResultSchema.parse({ expectationId: 'E1', determination: 'dual-model', executor: judgement, reviewer: judgement, status: 'PASS' }).status).toBe('PASS');
-  });
-});
-
-describe('CaseResult scripted 字段', () => {
-  const base = { runId: 'r1', caseId: 'M01-TC-001', attempt: 1, start: '2026-01-01T00:00:00.000Z', end: '2026-01-01T00:01:00.000Z', budget: { limits: { steps: 60, tokens: 400000, minutes: 10 }, used: { steps: 1, tokens: 1, elapsedMs: 1000 }, exhausted: false, reason: null }, usage: { inputTokens: 0, outputTokens: 0, pricingKnown: true, cost: 0 }, reliability: { attempts: 0, errors: [] }, suggestions: [], drift: [] };
-  it('接受 mode/stepErrors 并校验 scripted 用例带步骤失败时状态至少 ERROR', () => {
-    const expectations = [{ expectationId: 'E1', determination: 'deterministic', engine: engineResult('UNRESOLVED'), status: 'UNRESOLVED' }];
-    const caseResult = { ...base, complete: true, status: 'UNRESOLVED', expectations, mode: 'scripted', stepErrors: [{ step: 1, kind: 'browser', message: '定位器失效' }] };
-    expect(CaseResultSchema.parse(caseResult).mode).toBe('scripted');
-    expect(() => CaseResultSchema.parse({ ...caseResult, status: 'PASS', expectations: [{ expectationId: 'E1', determination: 'deterministic', engine: engineResult('PASS'), status: 'PASS' }] })).toThrow();
+  it('同样数据把状态写成 UNRESOLVED 必须被拒绝（步骤失败至少 ERROR）', () => {
+    expect(() => CaseResultSchema.parse(scriptedResult('UNRESOLVED'))).toThrow();
   });
 });

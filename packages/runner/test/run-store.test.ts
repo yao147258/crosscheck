@@ -12,7 +12,7 @@ function result(runId: string, attempt: number, complete = true) {
   return { runId, caseId: 'M-TC-1', attempt, start: time, end: time,
     budget: { limits: { steps: 10, tokens: 100, minutes: 1 }, used: { steps: 1, tokens: 2, elapsedMs: 3 }, exhausted: false, reason: null },
     complete, status: complete ? 'PASS' as const : 'BLOCKED' as const,
-    expectations: complete ? [{ expectationId: 'E1', executor: { expectationId: 'E1', verdict: 'pass' as const, evidenceIds: [], reasoning: '' }, reviewer: { expectationId: 'E1', verdict: 'pass' as const, evidenceIds: [], reasoning: '' }, status: 'PASS' as const }] : [],
+    expectations: complete ? [{ expectationId: 'E1', determination: 'dual-model' as const, executor: { expectationId: 'E1', verdict: 'pass' as const, evidenceIds: [], reasoning: '' }, reviewer: { expectationId: 'E1', verdict: 'pass' as const, evidenceIds: [], reasoning: '' }, status: 'PASS' as const }] : [],
     usage: { inputTokens: 1, outputTokens: 2, pricingKnown: false as const, cost: null }, reliability: { attempts: 1, errors: [] }, suggestions: [], drift: [] };
 }
 async function setup() {

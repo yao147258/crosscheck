@@ -83,7 +83,11 @@ export const CaseResultSchema = z.object({
   if (new Set(value.expectations.map((e) => e.expectationId)).size !== value.expectations.length) ctx.addIssue({ code: 'custom', message: '预期结果 ID 重复' });
   if (value.complete && value.expectations.length === 0) ctx.addIssue({ code: 'custom', message: '完整用例结果不能缺少预期' });
   if (value.mode === 'scripted' && (value.stepErrors?.length ?? 0) > 0 && value.status === 'PASS') ctx.addIssue({ code: 'custom', message: 'scripted 用例存在步骤失败时状态不能为 PASS' });
-  const expected = value.complete ? worstStatus(value.expectations.map((e) => e.status)) : 'BLOCKED';
+  // scripted 用例的步骤失败（stepErrors）以合成 ERROR 参与状态重算（§5.2）：即使没有预期级 ERROR，步骤失败也至少 ERROR。
+  const statuses = value.mode === 'scripted' && (value.stepErrors?.length ?? 0) > 0
+    ? [...value.expectations.map((e) => e.status), 'ERROR' as const]
+    : value.expectations.map((e) => e.status);
+  const expected = value.complete ? worstStatus(statuses) : 'BLOCKED';
   if (value.status !== expected) ctx.addIssue({ code: 'custom', message: '用例状态与完成情况或预期结果不一致' });
 });
 export type CaseResult = z.infer<typeof CaseResultSchema>;

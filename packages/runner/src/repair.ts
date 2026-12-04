@@ -22,6 +22,12 @@ export interface RepairEpisodeOptions {
   resilience?: RunAgentOptions<RepairOutcome>['resilience'];
   usageObserver?: RunAgentOptions<RepairOutcome>['usageObserver'];
   usageObservationScope?: RunAgentOptions<RepairOutcome>['usageObservationScope'];
+  /** 每次真实模型调用终结后透传（§4.2：修复回合与主流程同一审计/用量链路） */
+  onModelAttempt?: RunAgentOptions<RepairOutcome>['onModelAttempt'];
+  /** 直接用量回调；宿主经 onModelAttempt 记账时不要再传，否则重复计量 */
+  onUsage?: RunAgentOptions<RepairOutcome>['onUsage'];
+  /** 内存审计通知，宿主异常传播，不允许继续 */
+  onToolCall?: RunAgentOptions<RepairOutcome>['onToolCall'];
   tools: AgentTool[];
   evidencePresenter: RunAgentOptions<RepairOutcome>['evidencePresenter'];
   onEvidencePresented?: RunAgentOptions<RepairOutcome>['onEvidencePresented'];
@@ -40,6 +46,9 @@ export function runRepairEpisode(options: RepairEpisodeOptions): Promise<AgentRe
     resilience: options.resilience,
     usageObserver: options.usageObserver,
     usageObservationScope: options.usageObservationScope,
+    onModelAttempt: options.onModelAttempt,
+    onUsage: options.onUsage,
+    onToolCall: options.onToolCall,
     tools: options.tools,
     system: REPAIR_SYSTEM,
     messages: [
