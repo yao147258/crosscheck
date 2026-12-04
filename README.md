@@ -1,6 +1,6 @@
 # Crosscheck
 
-面向**已启动的可信测试项目**的本地 Chromium 浏览器 / HTTP / 可选 PostgreSQL AI 验收工具，执行前须完成所需的配置与人工确认。AI 可自动操作页面、采集脱敏证据，再由执行器与独立 reviewer 双判；FAIL 是疑似 bug，待人工复核。浏览器无网络隔离，不适用于不可信页面或生产环境。
+面向**已启动的可信测试项目**的本地 Chromium 浏览器 / HTTP / 可选 PostgreSQL AI 验收工具，执行前须完成所需的配置与人工确认。AI 可自动操作页面、采集脱敏证据。用例判定来源在用例粒度二选一，报告标注：scripted 用例由确定性 Verdict Engine 按结构化断言求值（PASS/FAIL/ERROR/UNRESOLVED，正常执行零模型调用）；ai 用例维持执行器与独立 reviewer 双模型合议。FAIL 是疑似 bug，待人工复核。浏览器无网络隔离，不适用于不可信页面或生产环境。
 
 ## 构建与使用
 
@@ -54,7 +54,7 @@ pnpm --filter crosscheck exec crosscheck --help
 
 聊天及存档文本会尽力脱敏（包括可读取的配置密钥），后续模型请求与恢复使用相同的规范化聊天文本，可能改变原文含义。若即将发送的历史命中当前配置密钥，本轮会报错且不调用模型，不改写原历史；可用 `/clear` 开始新会话。上下文压缩摘要由已通过密钥检查的聊天文本合成。命令仍按原参数执行；`/review` 默认审核启动项目，显式 `--project` 可以覆盖。脱敏不能识别所有秘密，哈希也不提供加密。POSIX 下新建目录和记录文件分别使用 `0700` 和 `0600`；Windows 下请自行限制用户目录的 ACL。内置模型的聊天请求默认尝试写入独立的 `~/.crosscheck/chat-requests.jsonl`；请求体可能包含聊天历史和其他敏感内容。工具查询结果在发送给模型前同样逐字段脱敏；`~/.crosscheck/chat-requests.jsonl` 可能包含工具查询结果。恢复或清空不会关闭或删除这个日志。
 
-模型的四个角色、`providers`（含明文 `apiKey`、`baseURL`）、`capabilities` 和 `pricing` 配置于用户级 `~/.crosscheck/config.yaml`；每个引用的 provider 必须显式声明，类型仅支持 `openai` 和 `anthropic`，且必须提供不含用户凭据的 HTTP(S) `baseURL`。`openai` 使用 Responses API，不兼容仅支持旧 Chat Completions 的服务。项目 `.crosscheck/config.yaml` 只负责预算、`requirementsDocs` 与默认环境，不能覆盖模型配置。预算 `tokens` 与 `minutes` 可写 `null` 表示不限（省略取默认值）；不限时（`minutes` 为 `null`）挂起后不返回的模型调用或工具失去硬截止保护，可能永久阻塞。文件格式、权限及安全注意事项见[手工接入指南](docs/manual-integration.md)。程序不会自动覆盖全局文件或迁移旧项目；报告和审核可离线运行。全局密钥为明文，务必限制文件权限并避免分享；POSIX 可使用 `chmod 600`，Windows 须自行配置 ACL。
+模型的四个角色、`providers`（含明文 `apiKey`、`baseURL`）、`capabilities` 和 `pricing` 配置于用户级 `~/.crosscheck/config.yaml`；每个引用的 provider 必须显式声明，类型仅支持 `openai` 和 `anthropic`，且必须提供不含用户凭据的 HTTP(S) `baseURL`。`openai` 使用 Responses API，不兼容仅支持旧 Chat Completions 的服务。项目 `.crosscheck/config.yaml` 只负责预算、`execution.repairEpisodes`、`requirementsDocs` 与默认环境，不能覆盖模型配置。预算 `tokens` 与 `minutes` 可写 `null` 表示不限（省略取默认值）；不限时（`minutes` 为 `null`）挂起后不返回的模型调用或工具失去硬截止保护，可能永久阻塞。文件格式、权限及安全注意事项见[手工接入指南](docs/manual-integration.md)。程序不会自动覆盖全局文件或迁移旧项目；报告和审核可离线运行。全局密钥为明文，务必限制文件权限并避免分享；POSIX 可使用 `chmod 600`，Windows 须自行配置 ACL。
 
 各命令支持 `--project <目录>`。`/init` 默认跳过已确认的笔记；`--refresh` 重新生成并自动确认笔记，旧笔记作为模型上下文，人工补充不保证保留。未确认或编辑后失效的笔记直接重跑 `/init` 也会被覆盖；要保留编辑结果，可先用 `/review notes` 人工确认。`/init` 和 `/profile` 均跳过仍有有效确认的画像，即使 `/init --refresh` 也不覆盖这些画像。不带 `--refresh` 重跑 `/init` 时，若笔记及七份画像均已有有效确认，不需要模型配置，也不会调用模型，但仍执行最终交叉校验。中断不回滚已完成的写入；文件内容与确认记录虽会复查，但不提供跨进程原子事务。
 
@@ -81,7 +81,11 @@ pnpm crosscheck report <runId> --project E:/my-test-project
 pnpm crosscheck report <runId> --project E:/my-test-project --open
 ```
 
-重复 module/case 各自成集合，两类取交集；未知/空选择不全绿。退出0全PASS，1含FAIL，2不确定/阻断/空/中断/参数错误，3宿主错误优先。report退出0仅说明重建成功，历史业务状态不变。SIGINT/SIGTERM 触发取消，等待资源关闭与工件落盘后退出。
+重复 module/case 各自成集合，两类取交集；未知/空选择不全绿。退出0全PASS，1含FAIL，2其他非PASS（含 UNCLEAR/DISPUTED/UNRESOLVED/ERROR/BLOCKED）、空/中断/参数错误，3宿主错误优先。report退出0仅说明重建成功，历史业务状态不变。SIGINT/SIGTERM 触发取消，等待资源关闭与工件落盘后退出。
+
+**状态集：** 预期与用例状态共 7 态。PASS/FAIL/BLOCKED 为两种判定来源共用；UNCLEAR/DISPUTED 仅 ai 用例（双模型合议产物）；UNRESOLVED/ERROR 仅 scripted 用例（UNRESOLVED 为观测点未执行或 reviewer 判定证据不足，ERROR 为步骤失败或观测异常）。scripted 用例存在步骤失败时用例状态至少 ERROR，即使没有预期级 ERROR。
+
+**scripted 执行：** scripted 用例由内置脚本解释器按结构化步骤执行，正常执行零模型调用。步骤失败进入受限修复回合（每用例上限 `execution.repairEpisodes`，默认 2）：修复模型只获得 browser/http/profile 工具（无 db、无条款读取），只修执行、不产出判定；修复未恢复的步骤按失败记录。scripted 用例另有一个无工具的独立质量审查：只审证据充分性与脚本/断言设计缺陷，证据不足会把该预期降为 UNRESOLVED，不能改写 PASS/FAIL/ERROR。
 
 ## 模型用量统计
 
@@ -111,7 +115,7 @@ crosscheck impact --since <commit> --json --project E:/my-test-project
 
 ## 离线报告与能力边界
 
-同一保存 RunResult 生成 `.crosscheck/runs/<runId>/results.json`、`junit.xml`、`report/index.html`。报告从历史展示快照与提交点重建，不读当前条款/画像；证据路径、归属、引用、hash 必须通过。HTML 纯静态，无脚本/fetch/CDN；采集 HTML/SVG 转义为文本。JUnit FAIL 为 failure，其他非PASS为 skipped，并保留原状态。未定价/失败缺usage的费用是未知，不是0。
+同一保存 RunResult 生成 `.crosscheck/runs/<runId>/results.json`、`junit.xml`、`report/index.html`。报告从历史展示快照与提交点重建，不读当前条款/画像；证据路径、归属、引用、hash 必须通过。HTML 纯静态，无脚本/fetch/CDN；采集 HTML/SVG 转义为文本；每个用例标注判定来源（确定性裁决/双模型裁决，无 mode 字段的历史结果按双模型展示）。JUnit FAIL 为 failure，其他非PASS为 skipped，并保留原状态；scripted 用例的 mode 与步骤失败记录在 system-out。未定价/失败缺usage的费用是未知，不是0。
 
 **2026-11-16 当前能力**：标准 Playwright Chromium 支持 `browser_action` 的 navigate/fill/click/select/press/wait/observe；每用例独立上下文、惰性启动，结束/取消时等待关闭。2026-11-13 因 WebSocket 准入暂缓的裁定保留在计划历史，已被用户后续“取消浏览器网络隔离、恢复自动测试”覆盖。普通页面请求、重定向、WebSocket/WebTransport/WebRTC 正常运行，不安装强制代理或网络准入拦截；`allowedHosts/forbidden` 仍约束 HTTP 工具，不覆盖页面自身流量。模型没有 evaluate、shell 或宿主文件能力。
 
