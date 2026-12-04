@@ -69,7 +69,7 @@ async function loadLatestRun(session: ReadonlyReviewContext): Promise<LatestRunS
     const data = await loadRunSummary(session.artifacts, run);
     const dispositions = await session.artifacts.readJson(`runs/${runId}/dispositions.json`, DispositionsFileSchema);
     if (dispositions && dispositions.runId !== runId) throw new Error('裁决文件运行归属不一致');
-    const counts: Record<ExpectationStatus, number> = { PASS: 0, FAIL: 0, DISPUTED: 0, UNCLEAR: 0, BLOCKED: 0 };
+    const counts: Record<ExpectationStatus, number> = { PASS: 0, FAIL: 0, DISPUTED: 0, UNCLEAR: 0, UNRESOLVED: 0, ERROR: 0, BLOCKED: 0 };
     let pendingDispositions = 0;
     for (const item of data.result.cases) {
       counts[item.status]++;

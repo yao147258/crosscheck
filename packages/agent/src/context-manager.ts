@@ -8,7 +8,7 @@ import {
 import { calibrate, deriveBudget, derivePolicy, type ResolvedPolicy } from './context-budget';
 
 /** 允许模型摘要的阶段：判定相关阶段硬性禁止，避免摘要把未见内容写成已见。 */
-export const SUMMARY_ALLOWED: Readonly<Record<Stage, boolean>> = { extract: true, plan: true, prepare: false, execute: false, review: false };
+export const SUMMARY_ALLOWED: Readonly<Record<Stage, boolean>> = { extract: true, plan: true, prepare: false, execute: false, review: false, repair: false };
 /** 超过高水位才压缩、一次压到低水位以下，两次压缩之间只追加以保持缓存前缀稳定。 */
 export const HIGH_WATERMARK = 0.85;
 export const LOW_WATERMARK = 0.6;

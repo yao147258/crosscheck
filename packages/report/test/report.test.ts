@@ -4,11 +4,10 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { afterEach, expect, it } from 'vitest';
-import { ArtifactStore, CaseResultSchema, contentHash, type EvidenceRecord } from '@crosscheck/core';
+import { afterEach, describe, expect, it } from 'vitest';
+import { ArtifactStore, CaseResultSchema, RunManifestSchema, RunResultSchema, contentHash, type EvidenceRecord } from '@crosscheck/core';
 import { RunStore } from '@crosscheck/runner';
-import { generateReport, loadReportData, loadRunDisplay, loadRunSummary, renderJunit } from '../src/index';
-import { RunResultSchema } from '@crosscheck/core';
+import { generateReport, loadReportData, loadRunDisplay, loadRunSummary, renderHtml, renderJunit } from '../src/index';
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -48,7 +47,7 @@ async function fixture(status = 'PASS', png = false) {
   await artifacts.writeBytes(record.path, bytes);
   const verdict = status === 'FAIL' ? 'fail' : status === 'UNCLEAR' ? 'unclear' : 'pass';
   const judgement = { expectationId: 'E1', verdict, evidenceIds: [record.id], reasoning: attack };
-  const result = CaseResultSchema.parse({ runId: run.manifest.runId, caseId: 'M-TC-1', attempt: 1, start: record.time, end: record.time, budget: { limits: { steps: 10, tokens: 100, minutes: 1 }, used: { steps: 2, tokens: 30, elapsedMs: 1 }, exhausted: false, reason: null }, complete: true, status, expectations: [{ expectationId: 'E1', executor: judgement, reviewer: status === 'DISPUTED' ? { ...judgement, verdict: 'fail' } : status === 'BLOCKED' ? null : judgement, status }], usage: { inputTokens: 20, outputTokens: 10, pricingKnown: false, cost: null }, reliability: { attempts: 2, errors: [attack] }, suggestions: [attack], drift: [attack] });
+  const result = CaseResultSchema.parse({ runId: run.manifest.runId, caseId: 'M-TC-1', attempt: 1, start: record.time, end: record.time, budget: { limits: { steps: 10, tokens: 100, minutes: 1 }, used: { steps: 2, tokens: 30, elapsedMs: 1 }, exhausted: false, reason: null }, complete: true, status, expectations: [{ expectationId: 'E1', determination: 'dual-model', executor: judgement, reviewer: status === 'DISPUTED' ? { ...judgement, verdict: 'fail' } : status === 'BLOCKED' ? null : judgement, status }], usage: { inputTokens: 20, outputTokens: 10, pricingKnown: false, cost: null }, reliability: { attempts: 2, errors: [attack] }, suggestions: [attack], drift: [attack] });
   await run.withLock(async () => { await run.commitCase(result, [], [record]); await run.updateStatus('completed'); await run.rebuildSummary(); });
   return { root, artifacts, run, record };
 }
@@ -99,4 +98,60 @@ it('摘要装载不读取证据字节，证据损坏仍可取结果', async () =
   expect(summary.result.status).toBe('PASS');
   expect(summary.display.cases[0]!.id).toBe('M-TC-1');
   await expect(loadReportData(artifacts, await RunStore.load(artifacts, run.manifest.runId))).rejects.toThrow(/证据文件缺失或摘要不匹配/);
+});
+
+describe('7 态与 scripted 渲染', () => {
+  const time = '2026-12-04T00:00:00.000Z';
+  const fingerprint = `sha256:${'a'.repeat(64)}`;
+  const runId = '20261204T000000Z-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  /** scripted 用例最小合法结果：单条 deterministic 预期 + 可选步骤失败 */
+  function scriptedCase(caseId: string, status: 'UNRESOLVED' | 'ERROR', stepErrors: Array<{ step: number; kind: string; message: string }>) {
+    return {
+      runId, caseId, attempt: 1, start: time, end: time,
+      budget: { limits: { steps: 10, tokens: 100, minutes: 1 }, used: { steps: 1, tokens: 2, elapsedMs: 3 }, exhausted: false, reason: null },
+      complete: true, status,
+      expectations: [{
+        expectationId: 'E1', determination: 'deterministic' as const, status,
+        engine: { assertionId: 'A1', verdict: status, evidenceIds: [], detail: '观测点未执行' },
+        ...(status === 'ERROR' ? { reviewFinding: { perAssertion: [{ assertionId: 'A1', evidenceSufficient: true, concern: '截图证据缺失' }], scriptConcerns: ['等待时间不足'] } } : {}),
+      }],
+      mode: 'scripted' as const, stepErrors,
+      usage: { inputTokens: 1, outputTokens: 2, pricingKnown: false as const, cost: null },
+      reliability: { attempts: 1, errors: [] }, suggestions: [], drift: [],
+    };
+  }
+  const runResult = (cases: ReturnType<typeof scriptedCase>[]) => RunResultSchema.parse({
+    version: 1,
+    manifest: RunManifestSchema.parse({ version: 1, runId, fingerprint, environment: 'local', selectedCaseIds: cases.map(c => c.caseId), status: 'completed', start: time, end: time }),
+    cases, status: 'ERROR',
+    usage: { inputTokens: cases.length, outputTokens: cases.length * 2, pricingKnown: false, cost: null },
+    budget: { steps: cases.length, tokens: cases.length * 2, elapsedMs: cases.length * 3 },
+  });
+
+  it('UNRESOLVED 与 ERROR 的用例进 skipped 分支，stepErrors 出现在 system-out', () => {
+    const xml = renderJunit(runResult([scriptedCase('M-TC-1', 'UNRESOLVED', []), scriptedCase('M-TC-2', 'ERROR', [{ step: 1, kind: 'browser', message: '定位器失效' }])]));
+    expect(xml.match(/<skipped /g)).toHaveLength(2);
+    expect(xml).not.toContain('<failure ');
+    expect(xml).toContain('value="UNRESOLVED"');
+    expect(xml).toContain('value="ERROR"');
+    expect(xml).toContain('定位器失效');
+  });
+
+  it('scripted 用例报告标注确定性裁决并渲染断言与质量提示', () => {
+    const display = {
+      clauses: [{ id: 'M-AC-1', text: '条款原文', source: { file: '需求.md', line: 1, excerpt: '原文' }, status: 'active' as const, notes: '' }],
+      cases: [{
+        mode: 'scripted' as const, id: 'M-TC-2', covers: ['M-AC-1'], fixtures: [], actor: 'guest',
+        steps: [{ kind: 'navigate' as const, url: '/cart' }, { kind: 'assert' as const, assertionIds: ['A1'] }],
+        expectations: [{ id: 'E1', text: '角标为 2', assert: { id: 'A1', target: { kind: 'element' as const, locator: { strategy: 'css' as const, value: '.badge' } }, operator: 'text_equals' as const, expected: '2' } }],
+      }],
+    };
+    const html = renderHtml({ result: runResult([scriptedCase('M-TC-2', 'ERROR', [{ step: 1, kind: 'browser', message: '定位器失效' }])]), display, evidence: new Map() });
+    expect(html).toContain('确定性裁决');
+    expect(html).toContain('确定性判定');
+    expect(html).toContain('断言 [element css=.badge] text_equals 2');
+    expect(html).toContain('质量提示');
+    expect(html).toContain('定位器失效');
+    expect(html).not.toContain('双方判断');
+  });
 });

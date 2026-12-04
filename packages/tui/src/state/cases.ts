@@ -1,4 +1,5 @@
-import { TestCaseSchema, contentHash, coverage, loadCoveredClauses, selectPlannableClauses, type ApprovalState, type Clause, type TestCase } from '@crosscheck/core';
+import { TestCaseSchema, TraceLocatorSchema, contentHash, coverage, loadCoveredClauses, selectPlannableClauses, type ApprovalState, type Assertion, type Clause, type Step, type TestCase } from '@crosscheck/core';
+import type { z } from 'zod';
 import YAML from 'yaml';
 import { editValidated, parseYamlWith } from '../io/edit-loop';
 import type { EditorHost } from '../io/editor';
@@ -10,6 +11,30 @@ export interface CaseOverview {
   groups: { clauseId: string; caseIds: string[] }[];
   ungrouped: string[];
   coverage: { covered: string[]; uncovered: string[] };
+}
+
+const locatorText = (l: z.infer<typeof TraceLocatorSchema>): string => l.strategy === 'text' || l.strategy === 'testId' || l.strategy === 'role' ? `${l.strategy}:${l.value}` : `${l.strategy}=${l.value}`;
+
+/** scripted 步骤的一行人读描述（供用例审核视图） */
+export function describeStep(step: Step): string {
+  switch (step.kind) {
+    case 'navigate': return `导航 ${step.url}`;
+    case 'click': return `点击 ${locatorText(step.locator)}`;
+    case 'fill': return `填写 ${locatorText(step.locator)}${step.env ? ` ← 环境变量 ${step.env}` : ' ← 输入值'}`;
+    case 'wait': return step.locator ? `等待元素 ${locatorText(step.locator)}` : `等待 ${step.ms}ms`;
+    case 'apiRequest': return step.operation ? `请求操作 ${step.operation} → ${step.as}` : `请求 ${step.method ?? 'GET'} ${step.url} → ${step.as}`;
+    case 'dbQuery': return `查询数据库 → ${step.as}`;
+    case 'assert': return `求值断言 ${step.assertionIds.join(', ')}`;
+  }
+}
+
+/** scripted 断言的一行人读描述（供用例审核视图） */
+export function describeAssertion(a: Assertion): string {
+  const target = a.target.kind === 'element' ? `element ${locatorText(a.target.locator)}`
+    : a.target.kind === 'url' ? 'url'
+    : a.target.kind === 'http' ? `http ${a.target.request}${a.target.query ? ` ${a.target.query}` : ''}`
+    : `db ${a.target.query}${a.target.column ? ` ${a.target.column}` : ''}`;
+  return `[${target}] ${a.operator}${a.expected !== undefined ? ` ${String(a.expected)}` : ''}`;
 }
 
 function caseState(session: ReadonlyReviewContext, testCase: TestCase, clauses: Clause[], usable: Set<string>): ApprovalState {

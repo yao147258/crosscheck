@@ -3,7 +3,8 @@ import { CaseResultSchema, ExpectationResultSchema, RunManifestSchema, RunResult
 
 const time = '2026-11-13T00:00:00Z';
 const judgement = { expectationId: 'E1', verdict: 'pass', evidenceIds: ['ev-1'], reasoning: '证据可见' };
-const expectation = { expectationId: 'E1', executor: judgement, reviewer: judgement, status: 'PASS' };
+// 数据形态迁移：ExpectationResultSchema 已拆为 determination 判别联合，既有 dual-model 夹具补判别字段
+const expectation = { expectationId: 'E1', determination: 'dual-model', executor: judgement, reviewer: judgement, status: 'PASS' };
 const budget = { limits: { steps: 60, tokens: 400000, minutes: 10 }, used: { steps: 1, tokens: 5, elapsedMs: 100 }, exhausted: false, reason: null };
 const result = { runId: 'run-1', caseId: 'M-TC-1', attempt: 1, start: time, end: time, budget, complete: true, status: 'PASS', expectations: [expectation], usage: { inputTokens: 3, outputTokens: 2, cost: 0.01, pricingKnown: true }, reliability: { attempts: 1, errors: [] }, suggestions: [], drift: [] };
 const manifest = { version: 1, runId: 'run-1', fingerprint: `sha256:${'a'.repeat(64)}`, environment: 'local', selectedCaseIds: ['M-TC-1'], status: 'completed', start: time, end: time };

@@ -22,6 +22,7 @@ const clause = {
 };
 
 const testCase = {
+  mode: 'ai' as const,
   id: 'M09-TC-007',
   covers: ['M09-AC-003'],
   fixtures: ['reset'],
@@ -58,7 +59,9 @@ describe('ClauseSchema', () => {
 
 describe('TestCaseSchema', () => {
   it('解析合法用例', () => {
-    expect(TestCaseSchema.parse(testCase).expectations[0]?.evidence).toEqual(['screenshot', 'dom']);
+    const parsed = TestCaseSchema.parse(testCase);
+    if (parsed.mode !== 'ai') throw new Error('ai 形态用例应解析为 ai');
+    expect(parsed.expectations[0]?.evidence).toEqual(['screenshot', 'dom']);
   });
 
   it('预期必须声明至少一种证据类型', () => {

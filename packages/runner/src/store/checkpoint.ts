@@ -16,7 +16,10 @@ export async function validateCheckpoint(store: ArtifactStore, result: CaseResul
   const ids = new Set(evidence.map(entry => entry.id));
   if (ids.size !== evidence.length) throw new ArtifactError('证据标识重复');
   const references = [
-    ...result.expectations.flatMap(item => [item.executor, item.reviewer].flatMap(judgement => judgement?.evidenceIds ?? [])),
+    // 双形态预期结果：deterministic 引用引擎求值证据，dual-model 引用双方判定证据。
+    ...result.expectations.flatMap(item => item.determination === 'deterministic'
+      ? item.engine.evidenceIds
+      : [item.executor, item.reviewer].flatMap(judgement => judgement?.evidenceIds ?? [])),
     ...trace.flatMap(event => [...event.beforeEvidenceIds, ...event.afterEvidenceIds]),
   ];
   if (references.some(id => !ids.has(id))) throw new ArtifactError('判定或轨迹引用了不存在的证据');

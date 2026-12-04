@@ -12,7 +12,7 @@ function result(runId: string, attempt: number, complete = true) {
   return { runId, caseId: 'M-TC-1', attempt, start: time, end: time,
     budget: { limits: { steps: 10, tokens: 100, minutes: 1 }, used: { steps: 1, tokens: 2, elapsedMs: 3 }, exhausted: false, reason: null },
     complete, status: complete ? 'PASS' as const : 'BLOCKED' as const,
-    expectations: complete ? [{ expectationId: 'E1', executor: { expectationId: 'E1', verdict: 'pass' as const, evidenceIds: [], reasoning: '' }, reviewer: { expectationId: 'E1', verdict: 'pass' as const, evidenceIds: [], reasoning: '' }, status: 'PASS' as const }] : [],
+    expectations: complete ? [{ expectationId: 'E1', determination: 'dual-model' as const, executor: { expectationId: 'E1', verdict: 'pass' as const, evidenceIds: [], reasoning: '' }, reviewer: { expectationId: 'E1', verdict: 'pass' as const, evidenceIds: [], reasoning: '' }, status: 'PASS' as const }] : [],
     usage: { inputTokens: 1, outputTokens: 2, pricingKnown: false as const, cost: null }, reliability: { attempts: 1, errors: [] }, suggestions: [], drift: [] };
 }
 async function setup() {
@@ -138,9 +138,11 @@ describe('运行提交点', () => {
   it('判定和轨迹不能引用不存在的证据，索引 ID 不得重复', async () => {
     const { artifacts, run } = await setup();
     const item: CaseResult = result(run.manifest.runId, 1);
-    item.expectations[0]!.executor!.evidenceIds = ['missing'];
+    // 替身数据为 dual-model 形态，收窄后修改判定证据引用。
+    const expectation = item.expectations[0]! as Extract<CaseResult['expectations'][number], { determination: 'dual-model' }>;
+    expectation.executor!.evidenceIds = ['missing'];
     await expect(run.commitCase(item, [], [])).rejects.toThrow();
-    item.expectations[0]!.executor!.evidenceIds = [];
+    expectation.executor!.evidenceIds = [];
     const trace = [{ runId: run.manifest.runId, caseId: 'M-TC-1', attempt: 1, actionId: 'a1', phase: 'execution' as const, time, event: 'success' as const, message: '', action: { type: 'test', locator: null, input: null }, beforeEvidenceIds: ['missing'], afterEvidenceIds: [], result: { status: 'success' as const, output: null, error: null }, durationMs: 0 }];
     await expect(run.commitCase(item, trace, [])).rejects.toThrow();
     const bytes = Buffer.from('valid');

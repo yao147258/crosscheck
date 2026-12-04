@@ -298,7 +298,7 @@ describe('Task9恢复/证据/资源故障', () => {
     const model = new MockLanguageModelV4({ doGenerate: async () => ({ content: [{ type: 'tool-call', toolCallId: 'bad-json', toolName: 'finish', input: '{broken' }], finishReason: { unified: 'tool-calls', raw: undefined }, usage: { inputTokens: { total: 2, noCache: 2, cacheRead: undefined, cacheWrite: undefined }, outputTokens: { total: 1, text: 1, reasoning: undefined } }, warnings: [] }) });
     const reviewer = scriptedModel([finish('unclear', [], '不足')]);
     const r = await runSuite({ artifacts, modelOptions: { factories: { openai: ({ modelId }) => modelId === 'e' ? model : reviewer } }, transport: async () => new Response('{}', { headers: { 'content-type': 'application/json' } }) });
-    expect(model.doGenerateCalls).toHaveLength(3); expect(r.result?.cases[0]?.expectations[0]?.executor).toBeNull(); expect(r.result?.status).toBe('BLOCKED');
+    expect(model.doGenerateCalls).toHaveLength(3); expect((r.result?.cases[0]?.expectations[0] as { executor: unknown } | undefined)?.executor).toBeNull(); expect(r.result?.status).toBe('BLOCKED');
   });
   it('DB顶层截断不能充完整集合，即使正文很短且模型反复finish', async () => {
     const { artifacts } = await setup(); const run = await RunStore.create(artifacts, { fingerprint: `sha256:${'a'.repeat(64)}`, environment: 'local', selectedCaseIds: [tc.id] }, {});
@@ -478,7 +478,7 @@ describe('Task9恢复/证据/资源故障', () => {
     const response = mode === 'omitted' ? new Response('raw', { headers: { 'content-type': 'application/octet-stream' } }) : new Response('x'.repeat(17000), { headers: { 'content-type': 'text/plain' } });
     const r = await runSuite({ ...h.options, transport: async url => { const ids = await artifacts.list('runs'); void ids; return url.endsWith('/health') ? new Response('{}', { headers: { 'content-type': 'application/json' } }) : response; } });
     expect(r.result?.status).toBe('BLOCKED');
-    expect(r.result?.cases[0]?.expectations[0]?.executor).toBeNull();
+    expect((r.result?.cases[0]?.expectations[0] as { executor: unknown } | undefined)?.executor).toBeNull();
   });
   it('单用例仍真实审批，运行期输入变更不改变已固定快照，后续resume拒绝', async () => {
     const { artifacts } = await setup(); let changed = false;
