@@ -169,18 +169,24 @@ export class BrowserHost {
     if (failure) throw new BrowserOperationError('browser', `浏览器 ${action.kind} 操作或采证失败（原始诊断已省略）`, evidenceIds);
     return { evidenceIds, summary: { kind: action.kind, url: this.options.redactor.url(session.page.url()), status: 'success' } };
   }
-  /** scripted 断言观测：元素存在/可见/文本。采证失败不吞观察值——确定性求值优先于证据完整性。 */
+  /** scripted 断言观测：元素存在/可见/文本。采证失败不吞观察值——确定性求值优先于证据完整性。观测工作串入 tail 队列，与 perform 串行避免并发竞态。 */
   async observeElement(locator: TraceLocator, meta: EvidenceMeta, signal: AbortSignal): Promise<{ evidenceIds: string[]; observation: Observation }> {
     if (signal.aborted) throw new BrowserOperationError('cancelled', '浏览器操作已取消', []);
+    const task = this.tail.then(() => this.observeElementOne(locator, meta, signal));
+    this.tail = task.then(() => {}, () => {});
+    return task;
+  }
+  private async observeElementOne(locator: TraceLocator, meta: EvidenceMeta, signal: AbortSignal): Promise<{ evidenceIds: string[]; observation: Observation }> {
     const session = await this.getSession(signal);
     const handle = locate(session.page, locator);
-    let count = 0;
-    try { count = await handle.count(); } catch { count = 0; }
+    // count 是元素存在性的唯一判据：查询失败必须向上抛（由上层转成观测失败），不能折叠成 exists=false 把"查询失败"误判成确定性 FAIL。
+    const count = await handle.count();
     const exists = count > 0;
     let visible = false, text: string | null = null;
     const evidenceIds: string[] = [];
     if (exists) {
       const first = handle.first();
+      // 存在性已由 count 确立，可见性/文本读取失败各自兜底：visible=false、text=null，走 UNRESOLVED 而非误判 FAIL。
       try { visible = await first.isVisible(); } catch { visible = false; }
       try { text = await first.innerText(); } catch { text = null; }
     }
@@ -192,13 +198,21 @@ export class BrowserHost {
       evidenceIds.push((await this.options.evidence.saveDom(observed.dom, meta)).id);
       evidenceIds.push((await this.options.evidence.saveScreenshot(observed.screenshot, meta)).id);
     } catch { /* 采证失败不吞观察值 */ }
+    // 观测中途取消不返回观察值：把"已取消"当确定性观察值会让 exists 算子误判 FAIL。
+    if (signal.aborted) throw new BrowserOperationError('cancelled', '浏览器操作已取消', evidenceIds);
     return { evidenceIds, observation: { kind: 'element', exists, visible, text: text === null ? null : this.options.redactor.value(text) as string } };
   }
 
-  /** scripted 断言观测：当前页面地址（不求值 DOM，不采证） */
+  /** scripted 断言观测：当前页面地址（不求值 DOM，不采证）。观测工作串入 tail 队列。 */
   async observeUrl(meta: EvidenceMeta, signal: AbortSignal): Promise<{ evidenceIds: string[]; observation: Observation }> {
     if (signal.aborted) throw new BrowserOperationError('cancelled', '浏览器操作已取消', []);
+    const task = this.tail.then(() => this.observeUrlOne(meta, signal));
+    this.tail = task.then(() => {}, () => {});
+    return task;
+  }
+  private async observeUrlOne(meta: EvidenceMeta, signal: AbortSignal): Promise<{ evidenceIds: string[]; observation: Observation }> {
     const session = await this.getSession(signal);
+    if (signal.aborted) throw new BrowserOperationError('cancelled', '浏览器操作已取消', []);
     return { evidenceIds: [], observation: { kind: 'url', url: this.options.redactor.url(session.page.url()) } };
   }
 
