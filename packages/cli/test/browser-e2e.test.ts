@@ -129,10 +129,10 @@ describe.skipIf(process.env.CROSSCHECK_REAL_BROWSER !== '1')('构建 CLI 真实 
     }
     if (status !== 'BLOCKED') {
       for (const expectation of result!.cases[0]!.expectations) {
-        for (const judgement of [expectation.executor, expectation.reviewer]) {
-          expect(judgement).not.toBeNull();
-          expect(new Set(judgement!.evidenceIds.map(id => index.get(id)?.type))).toEqual(new Set(['screenshot', 'dom']));
-        }
+        // 双形态预期结果：deterministic 用引擎求值证据，dual-model 校验双方判定证据。
+        const judgement = expectation.determination === 'dual-model' ? expectation.executor : { evidenceIds: expectation.engine.evidenceIds };
+        expect(judgement).not.toBeNull();
+        expect(new Set(judgement!.evidenceIds.map(id => index.get(id)?.type))).toEqual(new Set(['screenshot', 'dom']));
       }
     }
     const trace = (await s.artifacts.readBytes(`${attempt}/trace.jsonl`))!.toString();

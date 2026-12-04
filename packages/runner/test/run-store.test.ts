@@ -138,9 +138,11 @@ describe('运行提交点', () => {
   it('判定和轨迹不能引用不存在的证据，索引 ID 不得重复', async () => {
     const { artifacts, run } = await setup();
     const item: CaseResult = result(run.manifest.runId, 1);
-    item.expectations[0]!.executor!.evidenceIds = ['missing'];
+    // 替身数据为 dual-model 形态，收窄后修改判定证据引用。
+    const expectation = item.expectations[0]! as Extract<CaseResult['expectations'][number], { determination: 'dual-model' }>;
+    expectation.executor!.evidenceIds = ['missing'];
     await expect(run.commitCase(item, [], [])).rejects.toThrow();
-    item.expectations[0]!.executor!.evidenceIds = [];
+    expectation.executor!.evidenceIds = [];
     const trace = [{ runId: run.manifest.runId, caseId: 'M-TC-1', attempt: 1, actionId: 'a1', phase: 'execution' as const, time, event: 'success' as const, message: '', action: { type: 'test', locator: null, input: null }, beforeEvidenceIds: ['missing'], afterEvidenceIds: [], result: { status: 'success' as const, output: null, error: null }, durationMs: 0 }];
     await expect(run.commitCase(item, trace, [])).rejects.toThrow();
     const bytes = Buffer.from('valid');

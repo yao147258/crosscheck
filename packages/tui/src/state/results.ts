@@ -44,7 +44,11 @@ function resultRows(data: ReportData, dispositions: DispositionsFile): ResultRow
       rows.push({
         caseId: result.caseId, attempt: result.attempt, expectationId: e.expectationId,
         expectationText: testCase.expectations.find((x) => x.id === e.expectationId)!.text,
-        status: e.status, executor: e.executor, reviewer: e.reviewer, covers: testCase.covers,
+        // deterministic 形态没有 executor/reviewer 判定，置 null 由视图按缺失展示。
+        status: e.status,
+        executor: e.determination === 'dual-model' ? e.executor : null,
+        reviewer: e.determination === 'dual-model' ? e.reviewer : null,
+        covers: testCase.covers,
         evidence: (data.evidence.get(result.caseId) ?? []).map((item) => item.record),
         disposition: dispositions.items.find((d) => d.caseId === result.caseId && d.expectationId === e.expectationId),
       });

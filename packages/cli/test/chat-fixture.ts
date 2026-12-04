@@ -7,6 +7,13 @@ export interface FixtureRun { runId: string; start: string; status?: 'completed'
 const judgement = (expectationId: string, verdict: 'pass' | 'fail' | 'unclear', reasoning: string) => ({ expectationId, verdict, evidenceIds: [], reasoning });
 
 function expectationResult(item: FixtureExpectation) {
+  // UNRESOLVED/ERROR 只能来自确定性求值（scripted 用例），用 deterministic 形态表达。
+  if (item.status === 'UNRESOLVED' || item.status === 'ERROR') {
+    return {
+      expectationId: item.expectationId, determination: 'deterministic' as const, status: item.status,
+      engine: { assertionId: `A-${item.expectationId}`, verdict: item.status, evidenceIds: [], detail: item.reasoning ?? `针对 ${item.expectationId} 的确定性求值` },
+    };
+  }
   const reasoning = item.reasoning ?? `针对 ${item.expectationId} 的判定`;
   const execPass = judgement(item.expectationId, 'pass', reasoning);
   const execFail = judgement(item.expectationId, 'fail', reasoning);
@@ -16,10 +23,10 @@ function expectationResult(item: FixtureExpectation) {
     : item.status === 'UNCLEAR' ? { executor: execUnclear, reviewer: execPass }
     : item.status === 'FAIL' ? { executor: execFail, reviewer: execFail }
     : { executor: execPass, reviewer: execPass };
-  return { expectationId: item.expectationId, ...pair, status: item.status };
+  return { expectationId: item.expectationId, determination: 'dual-model' as const, ...pair, status: item.status };
 }
 
-const severity: Record<ExpectationStatus, number> = { PASS: 0, UNCLEAR: 1, DISPUTED: 2, FAIL: 3, BLOCKED: 4 };
+const severity: Record<ExpectationStatus, number> = { PASS: 0, UNCLEAR: 1, UNRESOLVED: 1, DISPUTED: 2, ERROR: 3, FAIL: 4, BLOCKED: 4 };
 const worstOf = (statuses: ExpectationStatus[]): ExpectationStatus => statuses.reduce((worst, current) => severity[current] > severity[worst] ? current : worst, 'PASS');
 
 /** 直接写入可被 RunStore/报告读取的最小运行工件，不走提交点校验，仅供只读查询测试。 */

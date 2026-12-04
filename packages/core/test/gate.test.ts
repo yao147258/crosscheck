@@ -18,7 +18,8 @@ const mkClause = (id: string, status: Clause['status'] = 'active'): Clause => ({
   notes: '',
 });
 
-const mkCase = (id: string, covers: string[]): TestCase => ({
+const mkCase = (id: string, covers: string[]): Extract<TestCase, { mode: 'ai' }> => ({
+  mode: 'ai',
   id,
   covers,
   fixtures: [],
@@ -78,7 +79,7 @@ describe('selectExecutableCases', () => {
     a.approve('clause', c1.id, c1, 'u');
     const t1 = mkCase('M-TC-1', ['M-AC-1']);
     a.approveCase(t1, [c1], 'u');
-    const sel = selectExecutableCases([{ ...t1, steps: ['别的步骤'] }], [c1], a);
+    const sel = selectExecutableCases([{ ...t1, mode: 'ai', steps: ['别的步骤'] }], [c1], a);
     expect(sel.ready).toEqual([]);
   });
 });

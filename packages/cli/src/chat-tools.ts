@@ -1,5 +1,5 @@
 import { defineTool, type AgentTool } from '@crosscheck/agent';
-import { CaseIdSchema, CaseResultSchema, DispositionsFileSchema, RunResultSchema, type CaseResult, type DispositionsFile, type ExpectationStatus, type RunResult } from '@crosscheck/core';
+import { CaseIdSchema, CaseResultSchema, DispositionsFileSchema, RunResultSchema, isScriptedCase, type CaseResult, type DispositionsFile, type ExpectationStatus, type RunResult } from '@crosscheck/core';
 import { estimateTokens } from '@crosscheck/models';
 import { loadRunDisplay } from '@crosscheck/report';
 import { RunStore } from '@crosscheck/runner';
@@ -80,7 +80,11 @@ export async function loadCasesOverview(context: ChatToolContext, module?: strin
   for (const name of modules) {
     try {
       for (const row of (await loadCaseOverview(context, name)).rows) {
-        cases.push({ id: row.testCase.id, module: name, approval: row.approval, summary: truncateText(row.testCase.steps[0] ?? '', CHAT_TOOL_LIMITS.stepSummaryChars), expectations: row.testCase.expectations.length, covers: [...row.testCase.covers] });
+        // scripted 用例的步骤是结构化对象，摘要改为步骤/预期计数；ai 用例保持首步文本。
+        const summary = isScriptedCase(row.testCase)
+          ? `结构化脚本：${row.testCase.steps.length} 步`
+          : truncateText(row.testCase.steps[0] ?? '', CHAT_TOOL_LIMITS.stepSummaryChars);
+        cases.push({ id: row.testCase.id, module: name, approval: row.approval, summary, expectations: row.testCase.expectations.length, covers: [...row.testCase.covers] });
       }
     } catch (error) {
       if (module !== undefined) return { available: false, reason: `模块名不合法：${message(error)}` };
@@ -115,6 +119,8 @@ async function latestCompletedRunId(context: ChatToolContext, ids: readonly stri
 export interface RunProblemRow {
   caseId: string; attempt: number; expectationId: string; expectationText?: string; status: ExpectationStatus;
   executorReasoning: string | null; reviewerReasoning: string | null;
+  /** deterministic 形态的确定性求值说明；dual-model 为 null */
+  engineDetail: string | null;
   disposition?: { decision: string; by: string; at: string };
   suggestions: string[]; drift: string[]; reliabilityErrors: string[];
 }
@@ -127,7 +133,7 @@ export interface RunReportUnavailable { available: false; reason: string; runId?
 export type RunReportResult = RunReportView | RunReportUnavailable;
 
 const countStatuses = (result: RunResult): Record<ExpectationStatus, number> => {
-  const counts: Record<ExpectationStatus, number> = { PASS: 0, FAIL: 0, DISPUTED: 0, UNCLEAR: 0, BLOCKED: 0 };
+  const counts: Record<ExpectationStatus, number> = { PASS: 0, FAIL: 0, DISPUTED: 0, UNCLEAR: 0, UNRESOLVED: 0, ERROR: 0, BLOCKED: 0 };
   for (const item of result.cases) counts[item.status]++;
   return counts;
 };
@@ -168,8 +174,9 @@ export async function loadRunReport(context: ChatToolContext, runId?: string): P
       problems.push({
         caseId: item.caseId, attempt: item.attempt, expectationId: expectation.expectationId, status: expectation.status,
         ...(text === undefined ? {} : { expectationText: truncateText(text, CHAT_TOOL_LIMITS.textChars) }),
-        executorReasoning: expectation.executor ? truncateText(expectation.executor.reasoning, CHAT_TOOL_LIMITS.reasoningChars) : null,
-        reviewerReasoning: expectation.reviewer ? truncateText(expectation.reviewer.reasoning, CHAT_TOOL_LIMITS.reasoningChars) : null,
+        executorReasoning: expectation.determination === 'dual-model' && expectation.executor ? truncateText(expectation.executor.reasoning, CHAT_TOOL_LIMITS.reasoningChars) : null,
+        reviewerReasoning: expectation.determination === 'dual-model' && expectation.reviewer ? truncateText(expectation.reviewer.reasoning, CHAT_TOOL_LIMITS.reasoningChars) : null,
+        engineDetail: expectation.determination === 'deterministic' ? truncateText(expectation.engine.detail, CHAT_TOOL_LIMITS.reasoningChars) : null,
         ...(disposition === undefined ? {} : { disposition: { decision: disposition.decision, by: disposition.by, at: disposition.at } }),
         suggestions: item.suggestions.slice(0, 5).map((entry) => truncateText(entry, 300)),
         drift: item.drift.slice(0, 5).map((entry) => truncateText(entry, 300)),

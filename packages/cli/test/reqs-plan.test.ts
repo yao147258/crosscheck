@@ -293,7 +293,7 @@ it('plan 只用已确认 active 条款，保留绑定确认的用例、替换其
   await artifacts.saveClauses('M', [c1, c2, inactive, stale]);
   approvals.approve('clause', inactive.id, inactive, '人工');
   approvals.approve('clause', stale.id, { ...stale, text: '修改前' }, '人工');
-  const confirmed = { ...case1, id: 'M-TC-5', steps: ['人工确认的下单步骤'] };
+  const confirmed = TestCaseSchema.parse({ ...case1, id: 'M-TC-5', steps: ['人工确认的下单步骤'] });
   await artifacts.saveCases('M', [confirmed, { ...case1, id: 'M-TC-9' }]);
   approvals.approveCase(confirmed, [c1, c2], '人工');
   await approvals.save(artifacts);
