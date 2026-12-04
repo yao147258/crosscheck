@@ -22,6 +22,7 @@ export * from './approvals/reviewer';
 export * from './workflow/gate';
 export * from './verdict/evidence-guard';
 export * from './verdict/consensus';
+export * from './verdict/engine';
 export * from './guard/url-guard';
 export * from './guard/sql-guard';
 export * from './redact/redact';
