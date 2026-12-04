@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { runScript, type InterpreterDeps } from '../src/script-interpreter';
 import type { ScriptedTestCase } from '@crosscheck/core';
-import { BrowserOperationError, DbOperationError, HttpOperationError } from '@crosscheck/tools';
+import { BrowserOperationError, DbOperationError, HttpResponseUnavailableError, HttpOperationError } from '@crosscheck/tools';
 
 // 全部假 deps：不启动真实浏览器/HTTP/DB，不用模型；repair 直接给假函数。
 let seq = 0;
@@ -45,10 +45,33 @@ const scriptedCase: ScriptedTestCase = {
   ],
 };
 
+const jsonCase: ScriptedTestCase = {
+  mode: 'scripted', id: 'M01-TC-002', covers: ['M01-AC-001'], actor: 'buyer', fixtures: [],
+  steps: [
+    { kind: 'apiRequest', operation: 'create-order', as: 'order' },
+    { kind: 'assert', assertionIds: ['A1', 'A2'] },
+  ],
+  expectations: [
+    { id: 'E1', text: '响应 ok 为 true', assert: { id: 'A1', target: { kind: 'http', request: 'order', query: '$.ok' }, operator: 'json_equals', expected: 'true' } },
+    { id: 'E2', text: '响应 ok 为 false', assert: { id: 'A2', target: { kind: 'http', request: 'order', query: '$.ok' }, operator: 'json_equals', expected: 'false' } },
+  ],
+};
+
 describe('脚本解释器 runScript', () => {
   it('全部步骤成功时逐断言产出 PASS', async () => {
     const auditTypes: string[] = [];
+    // 记录每个动作实际收到的 meta，验证逐动作/逐断言独立分配
+    const seenMetas: string[] = [];
+    const record = (meta: { actionId: string }) => seenMetas.push(meta.actionId);
+    const browser = {
+      ...defaultBrowser,
+      perform: async (action: { kind: string }, meta: { actionId: string }) => { record(meta); return defaultBrowser.perform(action); },
+      observeElement: async (_locator: unknown, meta: { actionId: string }) => { record(meta); return defaultBrowser.observeElement(); },
+    };
+    const client = { request: async (_input: unknown, meta: { actionId: string }) => { record(meta); return defaultClient.request(); } };
+    const reader = { query: async (_input: unknown, meta: { actionId: string }) => { record(meta); return defaultReader.query(); } };
     const run = await runScript(scriptedCase, makeDeps({
+      browser, client, reader,
       audit: async <T,>(type: string, _input: unknown, work: () => Promise<T>) => { auditTypes.push(type); return work(); },
     }), { repairEpisodes: 2 });
     expect(run.stepErrors).toEqual([]);
@@ -58,28 +81,23 @@ describe('脚本解释器 runScript', () => {
     // 断言观测采集的证据进入求值记录
     expect(run.engine.get('E1')?.evidenceIds).toContain('ev-element');
     expect(run.engine.get('E2')?.evidenceIds).toContain('ev-http');
-    // 动作步骤按 step.<index>.<kind> 复用 audit；assert 步的观测不经 audit 包装
-    expect(auditTypes).toEqual(['step.0.navigate', 'step.1.apiRequest', 'step.2.dbQuery']);
+    // 动作步骤与每条断言的观测都按 step.<index>.<kind>[.assertId] 复用 audit
+    expect(auditTypes).toEqual([
+      'step.0.navigate', 'step.1.apiRequest', 'step.2.dbQuery',
+      'step.3.assert.A1', 'step.3.assert.A2', 'step.3.assert.A3',
+    ]);
+    // 每个动作/断言观测拿到独立的 meta（不留共享或孤立的 actionId）
+    expect(seenMetas.length).toBe(4);
+    expect(new Set(seenMetas).size).toBe(seenMetas.length);
   });
 
   it('apiRequest 观测从响应证据读取 JSON', async () => {
-    const jsonCase: ScriptedTestCase = {
-      mode: 'scripted', id: 'M01-TC-002', covers: ['M01-AC-001'], actor: 'buyer', fixtures: [],
-      steps: [
-        { kind: 'apiRequest', operation: 'create-order', as: 'order' },
-        { kind: 'assert', assertionIds: ['A1', 'A2'] },
-      ],
-      expectations: [
-        { id: 'E1', text: '响应 ok 为 true', assert: { id: 'A1', target: { kind: 'http', request: 'order', query: '$.ok' }, operator: 'json_equals', expected: 'true' } },
-        { id: 'E2', text: '响应 ok 为 false', assert: { id: 'A2', target: { kind: 'http', request: 'order', query: '$.ok' }, operator: 'json_equals', expected: 'false' } },
-      ],
-    };
     const readIds: string[] = [];
     const store = {
       readHttpResponse: async (id: string) => {
         readIds.push(id);
-        // 非响应证据记录抛错，解释器应逐个尝试下一个 evidenceId
-        if (id !== 'ev-response') throw new Error('响应证据不存在或类型不符');
+        // 非响应证据记录抛 HttpResponseUnavailableError，解释器应逐个尝试下一个 evidenceId
+        if (id !== 'ev-response') throw new HttpResponseUnavailableError();
         return { status: 200, body: { ok: true } };
       },
     };
@@ -232,6 +250,25 @@ describe('脚本解释器 runScript', () => {
     expect(run.stepErrors).toEqual([]);
     expect(run.engine.get('E1')?.verdict).toBe('ERROR');
     expect(run.engine.get('E1')?.detail).toBe('元素观测失败');
+  });
+
+  it('读回响应时宿主级存储错误作为步骤失败上抛而非静默吞掉', async () => {
+    const store = { readHttpResponse: async () => { throw new Error('宿主存储异常'); } };
+    const run = await runScript(jsonCase, makeDeps({ store }), { repairEpisodes: 2 });
+    // 裸 catch 会把宿主异常吞成 body=null；除 HttpResponseUnavailableError 外应记步骤失败
+    expect(run.stepErrors).toEqual([{ step: 0, kind: 'step', message: '宿主存储异常' }]);
+    expect(run.engine.get('E1')?.verdict).toBe('UNRESOLVED'); // 响应体不可得，json 断言无从取值
+  });
+
+  it('repair 回调被取消时中断路径上抛', async () => {
+    const browser = {
+      ...defaultBrowser,
+      perform: async () => { throw new BrowserOperationError('browser', '导航失败', []); },
+    };
+    await expect(runScript(scriptedCase, makeDeps({
+      browser,
+      repair: async () => { throw new BrowserOperationError('cancelled', '修复回合已取消', []); },
+    }), { repairEpisodes: 2 })).rejects.toThrow('修复回合已取消');
   });
 
   it('观测被取消时中断路径重新抛出', async () => {

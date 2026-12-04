@@ -11,6 +11,7 @@ import {
 import {
   BrowserOperationError,
   DbOperationError,
+  HttpResponseUnavailableError,
   HttpOperationError,
   type BrowserHost,
   type EvidenceMeta,
@@ -138,7 +139,10 @@ export async function runScript(tc: ScriptedTestCase, deps: InterpreterDeps, opt
             const response = await deps.store.readHttpResponse(id);
             requests.set(step.as, { status: response.status, body: response.body, evidenceIds: result.evidenceIds });
             break;
-          } catch { /* 不是响应证据记录，继续尝试下一个 */ }
+          } catch (error) {
+            // 只吞"非响应证据记录"（混合证据列表逐个尝试）；宿主级存储异常照常传播为步骤失败
+            if (!(error instanceof HttpResponseUnavailableError)) throw error;
+          }
         }
         break;
       }
@@ -151,38 +155,52 @@ export async function runScript(tc: ScriptedTestCase, deps: InterpreterDeps, opt
         break;
       }
       case 'assert': {
-        const meta = deps.nextMeta();
         for (const assertionId of step.assertionIds) {
           const expectation = tc.expectations.find(e => e.assert.id === assertionId);
           if (!expectation) throw new Error(`断言 ${assertionId} 没有对应预期`);
           const assertion = expectation.assert;
           const ids = evidence.get(assertionId) ?? [];
           try {
+            // 每条断言的观测独立走 audit（trace 有观测事件；meta 在 work 内逐条新建，不留孤立 actionId）
             if (assertion.target.kind === 'element') {
-              const observed = await deps.browser.observeElement(assertion.target.locator, meta, deps.signal);
-              evidence.set(assertionId, [...ids, ...observed.evidenceIds]);
-              attempt.set(assertionId, { ok: true, value: observed.observation });
+              // 闭包内使用收窄后的解构常量（TS 不在闭包中保留属性收窄）
+              const { locator } = assertion.target;
+              await deps.audit(`step.${index}.assert.${assertionId}`, { locator }, async () => {
+                const observed = await deps.browser.observeElement(locator, deps.nextMeta(), deps.signal);
+                evidence.set(assertionId, [...ids, ...observed.evidenceIds]);
+                attempt.set(assertionId, { ok: true, value: observed.observation });
+                return observed;
+              });
             } else if (assertion.target.kind === 'url') {
-              const observed = await deps.browser.observeUrl(meta, deps.signal);
-              evidence.set(assertionId, [...ids, ...observed.evidenceIds]);
-              attempt.set(assertionId, { ok: true, value: observed.observation });
+              await deps.audit(`step.${index}.assert.${assertionId}`, { observe: 'url' }, async () => {
+                const observed = await deps.browser.observeUrl(deps.nextMeta(), deps.signal);
+                evidence.set(assertionId, [...ids, ...observed.evidenceIds]);
+                attempt.set(assertionId, { ok: true, value: observed.observation });
+                return observed;
+              });
             } else if (assertion.target.kind === 'http') {
-              const request = requests.get(assertion.target.request);
-              if (!request) {
+              const { request } = assertion.target;
+              await deps.audit(`step.${index}.assert.${assertionId}`, { request }, async () => {
+                const response = requests.get(request);
+                if (response) {
+                  const json = typeof response.body === 'object' && response.body !== null ? response.body as HttpObservation['json'] : null;
+                  attempt.set(assertionId, { ok: true, value: { kind: 'http', status: response.status, json } });
+                }
                 // 观测点未建立（前序 apiRequest 步失败或不存在）→ 不设 attempt，求值为 UNRESOLVED
-              } else {
-                const json = typeof request.body === 'object' && request.body !== null ? request.body as HttpObservation['json'] : null;
-                attempt.set(assertionId, { ok: true, value: { kind: 'http', status: request.status, json } });
-              }
-              evidence.set(assertionId, [...ids, ...request?.evidenceIds ?? []]);
+                evidence.set(assertionId, [...ids, ...response?.evidenceIds ?? []]);
+                return response ?? null;
+              });
             } else {
-              const query = queries.get(assertion.target.query);
-              if (!query) {
+              const { query: queryName, column } = assertion.target;
+              await deps.audit(`step.${index}.assert.${assertionId}`, { query: queryName, column }, async () => {
+                const query = queries.get(queryName);
+                if (query) {
+                  attempt.set(assertionId, { ok: true, value: { kind: 'db', rows: query.rows as DbObservation['rows'], truncated: query.truncated } });
+                }
                 // 观测点未建立（前序 dbQuery 步失败或不存在）→ 求值为 UNRESOLVED
-              } else {
-                attempt.set(assertionId, { ok: true, value: { kind: 'db', rows: query.rows as DbObservation['rows'], truncated: query.truncated } });
-              }
-              evidence.set(assertionId, [...ids, ...query?.evidenceIds ?? []]);
+                evidence.set(assertionId, [...ids, ...query?.evidenceIds ?? []]);
+                return query ?? null;
+              });
             }
           } catch (error) {
             // 取消属于中断路径，不得吞掉；其余观测失败按 { ok:false, reason } → ERROR
@@ -218,8 +236,8 @@ export async function runScript(tc: ScriptedTestCase, deps: InterpreterDeps, opt
         try {
           recovered = deps.repair ? await deps.repair({ stepIndex: index, step, error: messageOf(error, '步骤失败') }) : false;
         } catch (repairError) {
-          // 修复回合自身异常：中断照旧上抛，其余视为该回合未恢复
-          if (deps.signal.aborted) throw repairError;
+          // 与主循环中断语义对齐：修复回合被取消不是"未恢复"，必须向上抛出；其余异常视为该回合未恢复
+          if (isCancelled(repairError) || deps.signal.aborted) throw repairError;
           recovered = false;
         }
       }
