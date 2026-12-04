@@ -59,8 +59,8 @@ Step = navigate    { url }                              // 相对路径，经 gu
      | click       { locator }
      | fill        { locator, value }                   // value 可为 env 引用；秘钥经 envRef，不落盘
      | wait        { locator | ms }                     // 等元素可见或固定时长
-     | apiRequest  { operation | method+path, body? }   // operation 必须引用 api-catalog 已批准操作
-     | dbQuery     { sql }                              // 仅 SELECT，复用 PostgresReader 只读约束
+     | apiRequest  { operation | method+path, body?, as }  // operation 必须引用 api-catalog 已批准操作；as 为观测引用名
+     | dbQuery     { sql, as }                          // 仅 SELECT，复用 PostgresReader 只读约束；as 为观测引用名
      | assert      { assertionIds }                     // 观测点：采集断言所需原始观察值
 ```
 
@@ -77,8 +77,9 @@ Assertion = {
   id: 'A1'…,
   target: {
     kind: 'element' | 'url' | 'http' | 'db',
-    locator | url | operation | sql: string,
-    query?: string,        // http → jsonpath；db → 列名
+    // element → locator；url → 当前页面地址（求值时点）
+    // http → request（apiRequest 步的 as 引用名）+ query?（jsonpath）
+    // db   → query（dbQuery 步的 as 引用名）+ column? + row?（默认第 0 行）
   },
   operator:                              // v1 全集，按 target.kind 划分：
     // element：'exists' | 'visible' | 'text_equals' | 'text_contains' | 'text_matches'（正则）
@@ -100,7 +101,7 @@ ExpectationResult = {
   expectationId,
   status,                                   // 7 态，见 §5
   determination: 'deterministic' | 'dual-model',
-  engine?: EngineResult[],                  // scripted：逐断言求值记录
+  engine?: EngineResult,                    // scripted：本预期唯一断言的求值记录
   executor?: Judgement | null,              // 仅 ai
   reviewer?: Judgement | null,              // 仅 ai
   reviewFinding?: ReviewFinding,            // 仅 scripted
