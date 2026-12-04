@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { SourceRefSchema } from './artifacts';
+import { SourceRefSchema } from './base';
 import { GuardrailsSchema } from './guardrails';
 
 export const ProfileNameSchema = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/, '名称只能包含字母、数字、下划线、点和短横线').refine((s) => s !== '..', '名称不能路径逃逸');

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { CaseIdSchema, EvidenceTypeSchema } from './artifacts';
+import { CaseIdSchema, EvidenceTypeSchema } from './base';
 import { EnvRefSchema, JsonValueSchema } from './profile';
 
 export const RuntimeIdSchema = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_-]*$/, '运行标识只能包含字母、数字、下划线和短横线');

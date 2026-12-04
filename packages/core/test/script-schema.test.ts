@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { AssertionSchema, ScriptedExpectationSchema, StepSchema } from '../src/schema/script';
+import { TestCaseSchema } from '../src/schema/artifacts';
 
 describe('断言 DSL', () => {
   it('接受合法的 element 文本断言', () => {
@@ -68,5 +69,55 @@ describe('scripted 预期', () => {
       assert: { id: 'A1', target: { kind: 'element', locator: { strategy: 'css', value: '.badge' } }, operator: 'text_equals', expected: '2' },
     });
     expect(parsed.assert.id).toBe('A1');
+  });
+});
+
+describe('TestCase 双形态', () => {
+  const aiCase = {
+    id: 'M01-TC-001', covers: ['M01-AC-001'], actor: 'buyer',
+    steps: ['打开首页'], expectations: [{ id: 'E1', text: '首页可访问', evidence: ['screenshot'] }],
+  };
+  it('旧形态（无 mode 字段）解析为 ai 且补上 mode', () => {
+    const parsed = TestCaseSchema.parse(aiCase);
+    expect(parsed.mode).toBe('ai');
+  });
+  it('scripted 用例：断言被恰一个 assert 步引用', () => {
+    const scripted = {
+      mode: 'scripted', id: 'M01-TC-002', covers: ['M01-AC-001'], actor: 'buyer',
+      steps: [
+        { kind: 'navigate', url: '/cart' },
+        { kind: 'assert', assertionIds: ['A1'] },
+      ],
+      expectations: [{ id: 'E1', text: '角标为 2', assert: { id: 'A1', target: { kind: 'element', locator: { strategy: 'css', value: '.badge' } }, operator: 'text_equals', expected: '2' } }],
+    };
+    expect(TestCaseSchema.parse(scripted).mode).toBe('scripted');
+  });
+  it('scripted 用例：断言被两个 assert 步引用即拒绝', () => {
+    const base = {
+      mode: 'scripted', id: 'M01-TC-003', covers: ['M01-AC-001'], actor: 'buyer',
+      steps: [{ kind: 'navigate', url: '/' }, { kind: 'assert', assertionIds: ['A1'] }, { kind: 'assert', assertionIds: ['A1'] }],
+      expectations: [{ id: 'E1', text: 'x', assert: { id: 'A1', target: { kind: 'url' }, operator: 'url_contains', expected: '/' } }],
+    };
+    expect(() => TestCaseSchema.parse(base)).toThrow(/恰一个/);
+  });
+  it('scripted 用例：assert 引用未定义的断言 id 即拒绝', () => {
+    const base = {
+      mode: 'scripted', id: 'M01-TC-004', covers: ['M01-AC-001'], actor: 'buyer',
+      steps: [{ kind: 'navigate', url: '/' }, { kind: 'assert', assertionIds: ['A2'] }],
+      expectations: [{ id: 'E1', text: 'x', assert: { id: 'A1', target: { kind: 'url' }, operator: 'url_contains', expected: '/' } }],
+    };
+    expect(() => TestCaseSchema.parse(base)).toThrow();
+  });
+  it('scripted 用例：步骤引用名重复即拒绝', () => {
+    const base = {
+      mode: 'scripted', id: 'M01-TC-005', covers: ['M01-AC-001'], actor: 'buyer',
+      steps: [
+        { kind: 'dbQuery', sql: 'SELECT 1', as: 'a' },
+        { kind: 'dbQuery', sql: 'SELECT 2', as: 'a' },
+        { kind: 'assert', assertionIds: ['A1'] },
+      ],
+      expectations: [{ id: 'E1', text: 'x', assert: { id: 'A1', target: { kind: 'db', query: 'a', column: 'c' }, operator: 'value_equals', expected: '1' } }],
+    };
+    expect(() => TestCaseSchema.parse(base)).toThrow();
   });
 });
