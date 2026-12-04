@@ -23,6 +23,8 @@ export const CONFIG_TEMPLATE = {
     perCase: { steps: 10000, tokens: null, minutes: null },
     discovery: { steps: 10000, tokens: null, minutes: null },
   },
+  // scripted 用例每用例修复回合上限（模型接管修复执行的次数）
+  execution: { repairEpisodes: 2 },
   requirementsDocs: [] as string[],
 };
 

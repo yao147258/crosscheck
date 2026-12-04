@@ -61,6 +61,8 @@ export const ConfigSchema = z.object({
   /** 按完整模型引用登记能力，未登记的引用一律视为不支持图片，含备用模型。 */
   capabilities: z.record(ModelRefSchema, z.object({ images: z.boolean().default(false) })).prefault({}),
   budget: z.object({ perCase: BudgetLimitsSchema.prefault({}), discovery: DiscoveryBudgetSchema.prefault({}) }).prefault({}),
+  /** scripted 用例每用例修复回合上限 */
+  execution: z.object({ repairEpisodes: z.number().int().min(1).max(10).default(2) }).prefault({}),
   /** 每百万 token 单价，键为模型引用 */
   pricing: z
     .record(ModelRefSchema, z.object({
@@ -76,7 +78,7 @@ export const ConfigSchema = z.object({
 });
 export type Config = z.infer<typeof ConfigSchema>;
 
-export const ProjectConfigSchema = ConfigSchema.pick({ budget: true, requirementsDocs: true, defaultEnvironment: true });
+export const ProjectConfigSchema = ConfigSchema.pick({ budget: true, execution: true, requirementsDocs: true, defaultEnvironment: true });
 export const UserModelConfigSchema = ConfigSchema.pick({ models: true, capabilities: true, pricing: true }).extend({
   providers: z.record(z.string(), UserProviderSchema).prefault({}),
 });
